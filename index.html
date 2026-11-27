@@ -7045,17 +7045,29 @@ const CHALLENGE_INFO = {
   },
 };
 
+/** Titel der Best-of-Regel: "Best 3 of 4 events count" (die Eventzahl nur, wenn sie groesser ist als N). */
+function _bestOfTitle(bestOf, evCount) {
+  return `Best ${bestOf}${evCount && evCount > bestOf ? ' of ' + evCount : ''} events count`;
+}
+
 /**
  * "Championship Rules"-Box im Tab "Challenges & Rules": zeigt, ob Multiclass
  * aktiv ist und welche Doppelstarter-Regel gilt (liest championships.
  * multiclass_partners / double_starter_rule — dieselben Werte wie im Setup).
  */
-function renderChampionshipRules(champ) {
+function renderChampionshipRules(champ, evCount) {
   const box = $('champ-rules-list');
   if (!box) return;
+  // Best-of-N (Streichresultat) — gilt pro Fahrer, steht in championships.best_of_events
+  const bestOf = champ && champ.best_of_events ? champ.best_of_events : null;
+  const bestOfHtml = bestOf ? `
+    <div class="challenge-item">
+      <div class="ch-name">${escapeHtml(_bestOfTitle(bestOf, evCount))}</div>
+      <div class="ch-desc">Only your best ${bestOf} event results count \u2014 your weakest result is dropped.</div>
+    </div>` : '';
   const active = !!(champ && Array.isArray(champ.multiclass_partners) && champ.multiclass_partners.length);
   if (!active) {
-    box.innerHTML = `
+    box.innerHTML = bestOfHtml + `
       <div class="challenge-item inactive">
         <div class="ch-name">Multiclass <span class="ch-badge ch-manual">OFF</span></div>
         <div class="ch-desc">Not active in this championship. There is only one class.</div>
@@ -7069,7 +7081,7 @@ function renderChampionshipRules(champ) {
   };
   const key  = champ.double_starter_rule in RULES ? champ.double_starter_rule : 'worst';
   const info = RULES[key];
-  box.innerHTML = `
+  box.innerHTML = bestOfHtml + `
     <div class="challenge-item">
       <div class="ch-name">Multiclass <span class="ch-badge ch-auto">ON</span></div>
       <div class="ch-desc">Two classes run at the same time. All times go into one shared result list. You can drive one class or both.</div>
@@ -7093,10 +7105,12 @@ async function loadChallenges() {
     const byType = {};
     rules.forEach(r => { byType[r.rule_type] = r; });
 
-    const champs    = await sb('championships', `select=name,multiclass_partners,double_starter_rule&id=eq.${_themedChampId}&limit=1`);
+    const champs    = await sb('championships', `select=name,multiclass_partners,double_starter_rule,best_of_events&id=eq.${_themedChampId}&limit=1`);
     const champName = champs[0]?.name || 'CHAMPIONSHIP';
     setText('challenges-hdr', `${champName} — ACTIVE CHALLENGES`);
-    renderChampionshipRules(champs[0]);
+    let evCount = null;
+    try { evCount = (await sb('events', `select=id&championship_id=eq.${_themedChampId}`)).length || null; } catch (e) { /* Anzahl ist nur Zusatzinfo */ }
+    renderChampionshipRules(champs[0], evCount);
 
     const items = [];
 
@@ -7731,7 +7745,7 @@ function _teamedRulesHtml(bestOf, evCount) {
   items.push({ name: 'DNF',
     desc: 'If you can\u2019t finish the last stage of an event, for whatever reason, the event counts as DNF \u2014 worth 2 ranking points (\u00D7 CR).' });
   if (bestOf) {
-    items.push({ name: `Best ${bestOf}${evCount ? ' of ' + evCount : ''} events count`,
+    items.push({ name: _bestOfTitle(bestOf, evCount),
       desc: `Only your best ${bestOf} event results count \u2014 your weakest result is dropped. This applies to each driver separately, before the team total is calculated.` });
   }
   items.push({ name: 'Taking part',
