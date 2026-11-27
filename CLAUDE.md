@@ -1,73 +1,58 @@
 # GRF ELO-System
 
-> ## 🔴 SESSION-UNTERBRECHUNG — HIER ZUERST WEITERMACHEN
-> *(unabhängig von den normalen "Offene Punkte" weiter unten — dieser
-> Abschnitt bündelt nur den laufenden RaceNet-Token-Vorfall und seine
-> direkten Folgen, chronologisch zuletzt bearbeitet)*
->
-> **Ausgangspunkt:** Website zeigte "Last synced 3d ago" — der automatische
-> Sync lief seit ~3 Tagen nicht mehr durch. Grund: RaceNets Refresh-Token
-> (läuft bewusst nur 24h, deshalb der ganze Rotations-Automatismus über
-> `system_config.racenet_refresh_token`) war abgelaufen/ungültig geworden.
-> Mutmaßliche Ursache: entweder die zeitgleiche Supabase-"Intermittent
-> latency in Eastern US"-Störung (ließ vermutlich einen routinemäßigen
-> Rotations-Schreibvorgang scheitern) oder ein manueller Browser-Login des
-> Owners im selben automatisierten Account — nicht zweifelsfrei
-> unterscheidbar, Details s. "Bekannte Stolperfallen" weiter unten.
->
-> **Was bereits erledigt ist:**
-> - Ursache diagnostiziert, beide Theorien dokumentiert (s.
->   Stolperfallen-Abschnitt).
-> - `racenet_client.py` wurde bereits angepasst: (a) Debug-Logging bei
->   `_bootstrap_from_env()` (zeigt `force_reset`-Wert + Token-Länge) und bei
->   einem fehlgeschlagenen Refresh (Response-Header + -Body, nicht nur der
->   nackte Statuscode), (b) Resilienz-Fix in
->   `_supabase_save_refresh_token()` — 3 Versuche mit Backoff (2s/4s) und
->   10s Timeout statt nur einem Versuch mit 5s Timeout.
-> - Wichtige Erkenntnis dabei: **ZWEI** Railway-Services
->   (`grf_sync.py` UND `admin_api.py`) nutzen `racenet_client.py` und
->   brauchen beide ihre eigene `RACENET_REFRESH_TOKEN`-Variable aktuell
->   gehalten — `RACENET_TOKEN_RESET=1` darf aber immer nur bei EINEM der
->   beiden gleichzeitig aktiv sein (sonst überschreiben sie sich
->   gegenseitig die frisch rotierte Version, s. Stolperfallen-Abschnitt für
->   die genaue Reihenfolge).
->
-> **⚠️ NICHT bestätigt / nächster Schritt:**
-> - Die reparierte `racenet_client.py` (Debug + Resilienz-Fix) wurde vom
->   Owner **noch nicht auf Railway hochgeladen**.
-> - Ob der letzte manuelle Recovery-Versuch (nach dem Fix der
->   doppelten-RESET=1-Falle) tatsächlich erfolgreich war, ist **nicht
->   bestätigt** — letzter bekannter Stand war ein HTTP-204-Fehlschlag, der
->   Owner wollte danach mit frischer Session/sofortigem Einfügen erneut
->   versuchen, aber es kam keine Rückmeldung mehr vor dem Session-Ende.
-> - **Erster Schritt im neuen Chat:** Owner fragen, ob der Sync inzwischen
->   wieder läuft (Website-Statuskachel "Last synced" prüfen). Falls nicht:
->   `racenet_client.py` (liegt bereits fertig vor, s.u.) hochladen lassen,
->   dann Recovery-Prozedur aus den Stolperfallen erneut durchgehen.
->
-> **Separates, noch unbegonnenes Feature-Wunsch aus demselben Gespräch:**
-> Owner möchte bei einem Sync-Ausfall benachrichtigt werden (Discord-
-> Webhook, analog zur bestehenden Stage-Interview-Webhook-Infrastruktur),
-> statt es zufällig nach Tagen selbst zu bemerken. **Noch nicht
-> umgesetzt** — nur besprochen. Geplanter Ansatz: neue Env-Variable
-> `ADMIN_ALERT_WEBHOOK_URL`, Alert an den drei `sys.exit(1)`-Stellen in
-> `grf_sync.py main()` (RaceNet-Verbindung, fehlende
-> `SUPABASE_SERVICE_KEY`, Supabase-Verbindung), mit einem zeitbasierten
-> Gate (z.B. alle 6h erneut erinnern statt bei jedem 10-Minuten-Lauf zu
-> spammen) über einen neuen `system_config`-Schlüssel, nach demselben
-> Muster wie `last_sync_at`.
->
-> **Technischer Hinweis zur Dateilage:** Die Sandbox-Arbeitskopie von
-> `grf_sync.py` ging während der Bearbeitung verloren (Umgebungs-Reset
-> mitten in der Session) — die Rekonstruktion aus dem Gedächtnis wurde
-> abgebrochen, weil nicht zweifelsfrei garantiert werden konnte, dass sie
-> exakt dem tatsächlich deployten Stand entspricht. Owner wollte die echte,
-> aktuell auf Railway laufende `grf_sync.py` aus GitHub ins Projekt
-> hochladen, bevor an dieser Datei weitergearbeitet wird — **falls das
-> noch nicht geschehen ist, zuerst danach fragen**, bevor an `grf_sync.py`
-> irgendwas geändert wird. `racenet_client.py` ist davon NICHT betroffen
-> (die fertige, fehlerfrei durchgetestete Debug+Resilienz-Version liegt
-> bereits vor, s.o.).
+## Stand 2026-11-28 — hier zuerst lesen
+
+Website **v1.8** (Changelog-Eintrag "GRF Teamed" vom 21.11.2026). Letzter bekannter Stand auf `origin/main`:
+Commit "teamed rules" (27.11.2026). Das **erste GRF-Teamed-Championship** (Club 39230) ist in der
+**Anmeldephase** (Stand 20./21.11.: Anmeldung offen bis Mo 30.11. 08:00, 4 Events, Start 8.12., Event 1
+Rallye Monte-Carlo, "Best 3 of 4"; 16 Anmeldungen, 2 weiche und 5 ungültige Wünsche, keine
+gegenseitigen).
+
+**Offene To-dos (Reihenfolge ≈ Wichtigkeit):**
+1. **Auslosung durchführen** (Admin → Team Sign-up): "Preview draw" (ggf. mehrfach, anderer Seed), "Save
+   teams", danach Reveal-Zeitpunkt setzen. Ein manuelles **ELO-Update vorher ist nur nötig**, wenn seit dem
+   letzten automatischen Lauf (1x/Tag, s. "Architektur") ein Event zu Ende ging, das noch nicht verarbeitet ist
+   — die Auslosung nimmt den Stand aus `elo_state` zum Zeitpunkt der Vorschau. Details s. Abschnitt
+   "GRF Teamed".
+2. **Placement:** getestet und **bestätigt (28.11.2026)** — der Testfahrer mit den drei aktuellen Stages wird
+   erkannt, im Admin ebenfalls (`/admin/placement/rating`). (Anfangs hatte er die alten Stages gefahren.)
+   Offen bleibt nur ein Test mit einem echten neuen Spieler im Draw.
+3. **Erledigt (Owner, 28.11.2026):** `teamed-test` gelöscht; Club-Namen-Fix (`getMulticlassLabelMap`) und
+   Best-of-Regel in der Themed-Box "Championship Rules" sind im Repo/deployt; echter CR-Lauf über ~60
+   Leaderboards mit dem Hintergrundjob getestet; GRF Daily hängt am RaceNet-Account (ELO läuft dafür mit).
+4. `team_lottery_concept.md` wurde entfernt — **diese CLAUDE.md ist die einzige Dokumentation** zu Teamed
+   (kein eigenes Konzept-Dokument mehr nötig).
+
+**Arbeitsweise mit diesem Projekt (wichtig):**
+- Repo: GitHub `zephyr1490/grf-system`. Die Sandbox-Kopie unter `/home/claude/zephyr1490/grf-system` ist
+  oft veraltet/verschmutzt → immer `git fetch origin` und eine **saubere Kopie** ziehen:
+  `git archive origin/main | tar -x -C /tmp/arbeit`. Nie aus dem Gedächtnis rekonstruieren.
+- Änderungen werden als **fertige Datei(en) bzw. kleines ZIP** geliefert (nur geänderte Dateien), der Owner
+  pusht selbst. **Deploy-Reihenfolge: erst Backend (Railway: `admin_api.py`, `team_*.py`,
+  `placement_resolve.py`), dann `index.html` (Vercel)**. Das Frontend ist so gebaut, dass es einen älteren
+  Server toleriert.
+- Vor jeder Lieferung: JS-Syntax prüfen (`node --check` auf die extrahierten `<script>`-Blöcke), Logik
+  mit kleinen Node-/Python-Tests oder Mock-Datenbank absichern. **Echte RaceNet-/Supabase-Zugriffe sind
+  aus der Sandbox nicht möglich** (Netz-Allowlist) – Live-Prüfungen macht der Owner (Konsole/SQL-Editor).
+- Der Owner schreibt **Deutsch**, Website-Texte/Changelog sind **Englisch**, knapp und sachlich
+  ("niemand will eine Wall of Text lesen"). Keine Hacks, keine manuellen Einzelkorrekturen pro Fahrer.
+- Admin-API-Aufrufe aus der Browser-Konsole der Seite (eingeloggt im Admin):
+  `await fetch(ADMIN_API_URL + '/pfad', {method:'POST', headers:{'Content-Type':'application/json','X-Admin-Password':_adminPassword}, body: JSON.stringify({...})}).then(r=>r.json())`
+  (Header heißt **`X-Admin-Password`**, das Passwort steht in `_adminPassword`; Helper `sb(table, query)`
+  für Supabase-Lesezugriffe existiert ebenfalls).
+- Supabase-SQL-Editor schließt Klammern automatisch → mehrzeilige Abfragen mit Klammern in einen leeren Tab
+  einfügen bzw. als eine Zeile; Abfragen ohne Klammern bevorzugen. Anfragen durch Railway/Proxy müssen
+  kurz bleiben (Verbindung wird nach ~30 s gekappt – deshalb der CR-Hintergrundjob).
+- Passwort für den Admin sollte der Owner ändern (stand im Chat).
+
+**Historischer Vorfall (RaceNet-Refresh-Token, Sommer 2026) — erledigt:** Der automatische Sync lief ~3 Tage
+nicht, weil der Refresh-Token (24 h gültig, Rotation über `system_config.racenet_refresh_token`)
+ungültig wurde. `racenet_client.py` hat inzwischen Debug-Logging und eine Retry-Schleife
+(`_supabase_save_refresh_token`, 3 Versuche) und ist deployt; der Sync läuft nachweislich (Events vom
+November wurden verarbeitet). Die Recovery-Prozedur steht weiter unter "Bekannte Stolperfallen"
+(wichtig: ZWEI Railway-Services nutzen `racenet_client.py`; `RACENET_TOKEN_RESET=1` immer nur bei EINEM).
+**Nicht umgesetzt:** Discord-Alert bei Sync-Ausfall (Plan: Env `ADMIN_ALERT_WEBHOOK_URL`, Alert an den drei
+`sys.exit(1)`-Stellen in `grf_sync.py main()`, Gate alle 6 h über einen `system_config`-Schlüssel).
 
 ---
 
@@ -100,9 +85,10 @@ Stage-Interview-/Kommentarfunktion mit Discord-Anbindung.
     Deutlich leichter als `--full`. Gedacht für den Fall, dass
     `sync_championship_standings()` nachträglich eingeführt wurde und
     historische Championships ihre Standings nachträglich brauchen.
-  - `grf_sync.py` triggert nach jedem normalen/`--full`-Lauf selbst den
-    Endpoint `/elo/update` in `admin_api.py` für die ELO-Neuberechnung
-    (kein separater Cron dafür) — plus manuell über das Admin-Panel (mit
+  - `grf_sync.py` triggert die ELO-Neuberechnung (`/elo/update` in `admin_api.py`) **nur 1x pro Tag**
+    (Gate über `system_config.last_elo_update_at`, UTC-Kalendertag; die ELO kann also bis zu 24 h hinter den
+    Ergebnissen herhinken, die Ergebnisse selbst kommen alle 10 Min). Kein separater Cron. Der manuelle
+    "ELO Update"-Knopf im Admin-Panel ist vom Gate unabhängig und jederzeit sofort möglich (mit
     `force_reset`-Option für kompletten Neuaufbau).
 - **Discord-Integration** (Session 10, neu): `admin_api.py` postet über
   club-spezifische Discord-Webhooks (Tabelle `club_discord_webhooks`,
@@ -196,6 +182,33 @@ solange dieser Endpoint nicht umgebaut wird.
 - **Gilt NICHT für jeden Club** — nur GRF Themed/Teamed nutzen das
   klassische `base_points × CR`-System. Die generischen Clubs (s.u.) haben
   standardmäßig kein CR, außer explizit über `CUSTOM_SCORING` konfiguriert.
+
+### CR-Berechnung als Hintergrundjob (CR-JOB-V2, 2026-11-18)
+
+Problem: Die Berechnung über ~60 Leaderboards dauert 5–11 Min (RaceNet ist zeitweise sehr langsam); der
+NDJSON-Stream wurde nach ~30 s von Railway/Proxy gekappt ("Network error: Error in input stream").
+Lösung (`admin_api.py`, Block `# >>> CR-JOB-V2 BEGIN … END`, und `index.html`, Block `CR-JOB-V2`):
+- `POST /cr/calculate` mit `job=true` → `202 {job_id,total}` (oder `409 {job_id}`, falls schon einer läuft);
+  die Berechnung läuft im Daemon-Thread. `GET /cr/job/<job_id>` → `{state: running|done, done, total,
+  elapsed, status, data}`. Jobs liegen **im Speicher** (`_CR_JOBS`, max. 6 fertige, nach 45 Min verworfen).
+- Frontend pollt alle 3 s, toleriert 20 Fehlversuche in Folge, merkt den Job in `localStorage`
+  (`grf_cr_job`) → Button **"RESUME LAST RUN"** nach Reload. Schalter `CR_USE_JOB` (`false` = alter
+  Stream-Modus, weiter unterstützt).
+- **Rollback:** `CR_USE_JOB=false` im Frontend, notfalls `git revert` des Commits "new background CR calc"
+  (Anker/Tag `cr-before-job` = `cb0c1bd`). Deploy-Reihenfolge `admin_api.py` zuerst.
+- Neustart des Railway-Services während eines Jobs verliert ihn (im Speicher). Zeitmessung steht im Log
+  (`⏱ CR-Berechnung: 60 Leaderboards in 665s …`).
+
+### CR-Erkenntnisse (Auswertungen 2026-11)
+
+- CR = (gewichteter Faktor / bester)^Exponent; Zeitabstand % = CR^(1/Exp) − 1. Referenzzeit = Rang
+  `max(min_rank, round(top%/100·N))` der Zeiten **des Autos** pro Stage. Leaderboards = ein Eintrag pro
+  Fahrer und Klasse (beste Zeit) → keine Vergleiche zwischen gleichen Fahrern in derselben Klasse.
+- **Pool-Effekt** (Feldzusammensetzung verzerrt CR): `cr_pool_effect_findings.md`.
+- Konkrete Entscheidung (Themed, Klasse WRC 1997–2011, 13 Autos): berechnetes Ranking weitgehend übernehmen
+  (Set "thresh10exp3"); Exponent liegt zwischen 2 und 3 (bei mehr Teilnehmern eher höher), das Auto mit
+  CR 1.0 (C4) wird erfahrungsgemäß kaum gewählt und kann aus der Rechnung bleiben. Manuelle CR-Werte sind im
+  Championship Setup immer möglich.
 
 ## Club-Stats-System (Session 10)
 
@@ -343,6 +356,35 @@ aber noch NICHT ins Handbook eingebettet — wartet auf Owner-Freigabe.**
 Beim nächsten Mal: prüfen ob freigegeben, dann in den `page-handbook`-Block
 in `index.html` einbauen (Muster: bestehende `.faq-card`-Einträge dort).
 
+## Weitere Features seit v1.7 (Stand 2026-11)
+
+- **Multiclass (v1.7, 24.10.2026, fertig):** `championships.multiclass_partners` (Liste von Partner-
+  Championship-IDs) + `double_starter_rule` (`worst` | `best` | `both`). Zwei RaceNet-Clubs laufen parallel,
+  die Website zeigt EIN gemeinsames Ergebnis unter dem Hauptclub (Namen "Club A + Club B", `mcJoinNames`);
+  Partnerclub verschwindet aus Clubs-Tab/Statusleiste. Doppelstarter: nur ein Lauf zählt (Standard der
+  schlechtere), der andere steht grau mit hypothetischem Platz/Punkten (`event_results.is_invalid`,
+  `hyp_position`, `hyp_points`). Loyalty-Auto = Auto des zählenden Laufs im ersten Event. Schema:
+  `multiclass_schema*.sql`. Setup: Championship Setup → Multiclass-Abschnitt.
+  **Fix 28.11.2026 (noch nicht deployt):** `getMulticlassLabelMap` (Club-Übersicht) nahm bisher nur
+  Championships MIT Partnern und deckte so eine neue Single-Club-Championship zu. Jetzt zählt pro Club die
+  **neueste** Championship (`order=start_date.desc.nullslast`); nur wenn sie Partner hat und nicht länger als
+  30 Tage beendet ist, bekommt der Club den "+"-Namen.
+- **Rules-Boxen:** Themed → Tab "Challenges & Rules" → "Championship Rules" zeigt (neu, 28.11.) zuerst die
+  Best-of-Regel (`_bestOfTitle`), dann Multiclass an/aus + Doppelstarter-Regel. Die dauerhaften Themed-Regeln
+  (Punktetabelle, CR, DNF, Loyalty +50) stehen im Tab "Ruleset".
+- **Fehlende Stage-Zeit (v1.8):** Hat ein Fahrer das Event beendet, aber auf einer Stage keine Zeit, rechnet
+  der Sync die **Maximalzeit der Strecke** ein (`grf_sync.stage_max_ms`, Stufen nach Streckenlänge: ≤7 km
+  8 Min, ≤15 km 16, ≤25 km 25, darüber 35; `STAGE_MAX_TIERS_KM`); das Frontend zeigt sie orange mit `*`
+  (`stageMaxText`, Stufen müssen mit dem Sync übereinstimmen). DNF = exakt die Maximalzeit. Streckenlänge
+  kommt aus `stages.distance_km` (Spalten via `route_columns.sql`, Nachfüllen `route_backfill.py`).
+- **Stage Interview:** zusätzlich letzter Schritt "Rally Summary" für das ganze Event (leeren löscht).
+- **Custom-Scoring Club 14317 (Group Rally2):** ab Championship `2pBfWYxRdRTDb1tCP` dauerhaft eigenes
+  System (Positionspunkte 20,16,14,12,10,8,6,5,4,3,2,1,0, DNF 0, +1 pro gewonnener Stage, auch bei DNF);
+  `CUSTOM_SCORING_CLUBS` in `grf_sync.py` muss mit `CLUB_SCORING_INFO` in `index.html` übereinstimmen.
+- **Changelog:** `CHANGELOG`-Array in `index.html` (neueste zuerst), plus **Versions-Badge von Hand**
+  (`#site-version-badge`). v1.8 (21.11.2026, "GRF Teamed"): knappe Einzeiler (Teamed, Placement,
+  Loyalty-Anteil, Maximalzeit, Rally Summary, Rally2-Punkte, CR-Hintergrundjob). Stil: sachlich, kurz.
+
 ## Wichtige Tabellen (Supabase)
 
 - `drivers` — Overall-Ratings + `elo_inactive`-Flag; auch kanonische
@@ -367,24 +409,139 @@ in `index.html` einbauen (Muster: bestehende `.faq-card`-Einträge dort).
   (`FOR SELECT USING (true)`) für den `anon`-Key. `driver_pins` und
   `club_discord_webhooks` bewusst NICHT.
 
-## Team Sign-up + Wünsche (Teamed, 20.10.2026)
+## GRF Teamed (Club 39230) — Stand 2026-11-28
 
-Spieler melden sich auf der Teamed-Seite (Button "Sign up" im Hero, nur sichtbar solange die
-Anmeldung offen ist) mit ihrem Fahrer-PIN an und geben genau EINEN Wunschpartner an. Konzept und
-alle abgestimmten Regeln: `claude/team_lottery_concept.md`.
+Erste Teamed-Saison: Spieler melden sich an, wünschen sich genau EINEN Partner, das Backend lost
+ausgeglichene Teams aus (live aufgedeckt als "Team Reveal"). Alle Dateien: `team_signup.py` (Anmeldung,
+Wünsche, Teamnamen, Reveal-Zeit, Admin), `team_lottery.py` (Rechenlogik), `team_draw.py` (Admin-Endpunkte
+Vorschau/Speichern), `placement_resolve.py` (Placement), SQL: `team_signup.sql`, `team_draw.sql`,
+`team_size.sql`, `team_reveal.sql` (Spalte `championships.reveal_at`), Selbsttest `teamed_selftest.js`.
+Alle diese Python-Module liegen neben `admin_api.py` und MÜSSEN mit deployt werden.
 
-- **Dateien:** `team_signup.sql` (Tabellen + Grants, einmal in Supabase ausführen), `team_signup.py`
-  (liegt neben `admin_api.py`, dort per `team_signup.register_routes(...)` eingehängt —
-  MUSS mit deployt werden), Frontend in `index.html` (Modal `signup-modal-*`, Admin-Tab "Team Sign-up").
-- **Tabellen:** `team_signups` (öffentlich lesbar = Anmelde-Pool), `team_wishes` (GEHEIM, nur
-  service_role). `championships.signup_open` / `signup_deadline` steuern die Anmeldung
-  (Admin-Panel → Team Sign-up).
-- **Endpunkte (PIN-geprüft):** `/teamsignup/status|register|unregister|wish|wish/delete`;
-  Admin: `/admin/team-signup/config|overview|remove`. Zu viele falsche PINs pro IP → HTTP 429.
-- **Gruppenerkennung** (`analyze_wishes`): Kreise der Länge 2–4 = feste Gruppen, alles andere weich;
-  Wünsche auf/von nicht Angemeldete zählen nicht (gelten wieder, sobald der Partner angemeldet ist).
-- Ob ein Wunsch gegenseitig ist, sehen Spieler bewusst NICHT.
-- **Noch nicht gebaut:** erwartete Punkte aus ELO, Auslosung/Balancing, Reveal, Placement-Event.
+### Daten / Tabellen
+- `team_signups` (öffentlich lesbar = Anmelde-Pool), `team_wishes` (**GEHEIM**, nur service_role),
+  `team_draw_runs` (Protokoll mit Seed). `team_signups`/`team_wishes`/`team_draw_runs` haben TEXT
+  `championship_id` **ohne FK**; `teams`/`team_members`/`championship_rules` hängen per Cascade an
+  `championships` (`team_members` hat KEINE championship_id, nur team_id + driver_name).
+- `championships`: `signup_open`, `signup_deadline`, `team_size_pref` (2–8, Standard 3), `reveal_at`,
+  `best_of_events`, `start_date`.
+- Ein **"ohne RaceNet" angelegtes** Championship hat die id `manual-<12 hex>`; im RaceNet-Modus ist die
+  RaceNet-id die Championship-id. Ein Wechsel erfordert Re-Key aller TEXT-Tabellen (Skript lag vor:
+  `team_rekey.sql`); deshalb wurde das RaceNet-Club-Championship **zuerst** angelegt, dann die Anmeldung geöffnet.
+- **Seitenauswahl:** Die Teamed-Seite nimmt die Championship mit einem Event im Status 1, sonst
+  `order=start_date.desc` — **NULL-`start_date` sortiert dabei zuerst** (Problem mit `teamed-test`).
+  Das echte Championship braucht deshalb immer ein gesetztes `start_date`.
+
+### Anmeldung & Wünsche
+- Identität über **Fahrer-PIN** (`driver_pins`, Klartext, abgeschottete Tabelle). Falsche PINs → pro IP
+  Sperre (HTTP 429). Endpunkte: `/teamsignup/status|register|unregister|wish|wish/delete`; Admin:
+  `/admin/team-signup/config|overview|remove`. Wünsche suchen den Partner in `drivers`. Neue Fahrer ohne
+  ELO-Eintrag bekommen ihren PIN vom Admin "blind" über den exakten RaceNet-Namen (Admin → Interviews →
+  PIN generieren), so hat es der Owner beim Testfahrer gemacht; der Name muss mit dem RaceNet-Anzeigenamen
+  übereinstimmen.
+- **Genau ein Wunsch**, kein Wunsch auf sich selbst, keine negativen Wünsche. Wunsch auf nicht Angemeldete
+  erlaubt, zählt aber nur, wenn der Partner bis zur Deadline angemeldet ist (`analyze_wishes`:
+  `firm_groups` = Kreise der Länge 2 … `pref+1`, `soft_wishes`, `void_wishes`, `free_players`).
+- **Was der Spieler sieht (geändert 21.11.2026):** den Status seines EIGENEN Wunsches (`wish_state` in
+  `team_signup.py`, `s.wish.state` im Frontend): `void` (Partner nicht angemeldet, gelbe Warnung),
+  `mutual` (Partner hat zurückgewählt), `chain` (Kette schließt sich, mit Gruppengröße), `open` ("X is
+  signed up but has not picked you (yet)"). Er sieht **nie, wer ihn selbst gewählt hat**. Texte
+  bewusst ohne Zusicherung ("unless the balancing can't allow it") und ohne "süße" Zusätze.
+- Anmeldedialog zeigt Placement-Status (s. unten) und die Regel "alle Events fahren, höchstens eines
+  darf ausgelassen werden".
+- Admin-Panel → Team Sign-up: Anmeldung öffnen/schließen + Deadline, Wunsch-Teamgröße, Übersicht mit
+  Gruppenanalyse, Draw-Vorschau/Speichern, Reveal-Zeit ("Test: in 2 min" für Probeläufe).
+
+### Placement (Spieler ohne ELO)
+- Pflicht vor der Auslosung (Selbsteinschätzung verworfen). Fahrer setzt Zeiten auf **drei trockenen
+  RaceNet-Time-Trial-Stages** (Autowahl frei, nur Rohzeiten, kein CR):
+  1. **Central Europe Rally – Vítová – Rally3** (route 374, class 22)
+  2. **Secto Rally Finland – Saakoski – F2 Kit Car** (route 206, class 11)
+  3. **EKO Acropolis Rally Greece – Parnassós – Group B (RWD)** (route 304, class 5)
+  (Konfiguration `PLACEMENT_STAGES` in `placement_resolve.py`. Ursprünglich am 10.11. andere Stages
+  vorgesehen – Portugal/Celeiro, Iberia/Les Voltes, Oceania/Mangapai – inzwischen im Code ersetzt (die IDs
+  der neuen stammen aus der Kandidatensuche). **Die Stages müssen in Guide-Text und Discord zum Code passen** (Guide in
+  `index.html` Abschnitt 2 nennt sie jetzt).)
+- Berechnung: Zeit → Quantil unter den ELO-Fahrern auf derselben Rangliste → μ an derselben Stelle der
+  μ-Verteilung (gedeckelt auf das höchste Referenz-μ); Mittel der gefundenen Stages;
+  `PLACEMENT_SIGMA = {3:200, 2:250, 1:300}`, keine Zeit → 1500/σ350 ("unrated"). Mindestens
+  `PLACEMENT_MIN_REF = 20` ELO-Fahrer pro Stage als Referenz (aktuell 39 / 104 / 72).
+- Der Name wird **exakt (casefold) gegen `displayName` der Rangliste** verglichen; Ranglisten werden
+  **10 Min gecacht** (`LB_CACHE_SECONDS=600`, Aufruf nach Ablauf liefert zunächst den alten Stand und lädt
+  im Hintergrund nach → Dialog ggf. zweimal öffnen). RaceNet zeigt neue Zeiten teils verzögert.
+- Endpunkte (Admin): `POST /admin/placement/resolve` (Stage-Namen → IDs), `/admin/placement/candidates`
+  (Kandidatensuche), `POST /admin/placement/rating {names:[…]}` → pro Fahrer `mu`, `sigma`, `stages:[{label,
+  ref_n, time_s}]`. **Diagnose:** `time_s: null` = Name/Variante/Klasse/trocken passt nicht oder Zeit noch
+  nicht in der Rangliste; `ref_n < 20` = Referenz zu klein. Der Draw nutzt `placement_ratings` automatisch
+  für Unrated-Fahrer (Vorschau markiert sie; 2er-Teams sollen nur Fahrer mit gesichertem Rating bekommen).
+
+### Auslosung (`team_lottery.py`, `team_draw.py`)
+- **Erwartete Punkte aus dem Punktesystem** (nicht ELO-Summe): `expected_points()` simuliert 4000 Events
+  (Rang = gauss(μ, σ) + Gumbel-Rauschen mit Skala 400/ln10) und bildet den Rang auf `POINTS = [50, 44, 40,
+  38, 36, 34, 32, 30, 28, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6]`
+  (danach 6) ab. **Keine** DNF-Raten, kein CR, keine Boni, keine Loyalty in der Auslosung. Unrated =
+  (1500, 350). Es werden die **rohen μ/σ** (Overall) verwendet, nicht das konservative ELO (μ − 1,5σ).
+- Teamwert = Summe der erwarteten Punkte; **Toleranz 10 %**. Teamgröße `pref ±1` normal, `±2` nur im Notfall
+  (Warnung in der Vorschau), nie < 2. Teamanzahl ergibt sich aus der Teilnehmerzahl (kein Limit außer
+  100 Anmeldungen wegen Rechenzeit). Feste Gruppen (Wunsch-Kreise) höchstens `pref+1`; lassen sie sich nicht
+  in 10 % einordnen, werden sie aufgelöst und der Admin informiert. Mehrere Aufteilungen mit festem Seed,
+  gewählt wird die mit den meisten erfüllten einseitigen Wünschen (nur ohne Verletzung des Ausgleichs).
+- **Vorher berechnen, live aufdecken**, kein Live-Würfeln. Seed wird in `team_draw_runs` protokolliert.
+  Backtest (4 S1600-Events): Auslosung so gut wie möglich; tatsächliche Abweichung 24–40 % (Rauschgrenze
+  Median 23–28 %) → "gleich stark im **Erwartungswert**, nicht im Ergebnis" kommunizieren.
+- Platzhalter-Teamnamen "Team [Farbe]" (25 Farben, danach "Team Pink 2"), Spieler können den Namen über
+  "Show team" (PIN) ändern: 2–24 Zeichen, eindeutig pro Championship, **gesperrt ab dem ersten Event**
+  (Status 1/2 oder Startzeit erreicht); Admin kann jederzeit überschreiben (`/admin/team-name/set`).
+- **Reveal-Animation (abgestimmt 21.10.2026):** Live durch den Admin gestartet (läuft automatisch, Pause/Skip),
+  später für alle als Wiederholung. Optik GRF/Win98 (VT323, anthrazit, Bevel-Rahmen, harte `steps()`-Bewegung).
+  **Ein Bildschirm, nie Seiten-Scroll:** 1/3 Pool (alle Namen als Kacheln, gezogene wandern ans Ende und werden
+  grau), 2/3 Teams, immer komplett sichtbar (Spalten und Schriftgröße aus Teamanzahl und Fläche berechnet);
+  Banner mit dem Namen schwebt über dem Pool; Menü hinter Zahnrad. Ziehung: zufällige Reihenfolge der Spieler,
+  Banner-Trommel → Name rastet ein → Rahmen springt zufällig über die Teams (nie zweimal dasselbe in Folge, die
+  letzten 3 Sprünge langsam) → Name fliegt ins Team, Karte wächst; die letzten 3 Ziehungen bewusst langsamer.
+  **Bewusst nicht:** "Wunsch erfüllt"-Banner/Hervorhebung von Gruppen (niemand soll sich als "zuletzt gewählt"
+  fühlen), Live-Emoji-Reaktionen, Pflicht-Sound, Hash-Veröffentlichung; Plätze ohne Größenangabe (Karten wachsen).
+- **Reveal-Zeit:** `/teamreveal/now` liefert die Serverzeit (alle sehen den Reveal gleichzeitig), Live-Popup
+  10 Min vorher, danach Wiederholung. Server liefert nur so viele Zuordnungen, wie schon aufgedeckt sind.
+  Bewusst ohne "Wunsch erfüllt"-Hervorhebung, ohne Sound als Pflicht.
+- Selbsttest in der Browser-Konsole: `await teamedSelfTest()` (12 erfundene Fahrer `ZZ_selftest_*`, Option
+  `keep:true` zum Nachsehen, `cleanupOnly:true` zum Aufräumen). Manueller Reveal-/Mobile-Test steht noch aus.
+
+### Wertung (Frontend `loadTeamedStandings`, Abschnitt 7b in `index.html`)
+- Punkte pro Fahrer und Event = `event_results.total_points` (Standard-Punktetabelle × CR; **DNF = 2
+  Rangpunkte × CR**; Teamed hat kein Custom-Scoring). Runden-Totals werden gerundet (WYSIWYG).
+- **Best-of-N (`championships.best_of_events`) gilt PRO FAHRER**: jeder Fahrer zählt seine N besten Events,
+  das schwächste wird gestrichen — **vor** der Team-Summe. Geplant/eingestellt: 4 Events, "best 3 of 4".
+  Alle Fahrer zählen für das Team (keine "beste 3 Fahrer"-Regel).
+- **Loyalty (Teamed, geändert 21.11.2026):** Bonus-Topf = **50 × `team_size_pref`** (bei 3 → 150 Punkte pro
+  Team). Jedes Mitglied, das die ganze Saison bei **genau einem Auto** bleibt (`vehicles.size === 1`), bringt
+  dem Team seinen Anteil `Topf / Mitgliederzahl`; Team-Bonus = `round(Topf × loyalN / Mitglieder)`. Jeder
+  entscheidet allein über sein Auto (keine Absprache), keine Alles-oder-nichts-Regel, Teamgröße ohne
+  Vorteil. Anzeige "✓ +100 (2/3)" (`_teamLoyaltyHtml`). Alte Regel war +50 einmal pro Team nur wenn ALLE
+  loyal waren. **Themed** nutzt weiter +50 pro Fahrer (eigener "TEMPORÄRE TEAM-STANDINGS"-Block, nicht
+  angefasst). Ein Mitglied ohne Start zählt im Nenner, ist aber nicht loyal.
+- Teamed-Tab **"Rules"** (vorher "Bonus Rules"): oben Grundregeln (Team score, Event points, DNF, "Best N of
+  M events count" — live aus `best_of_events`/Eventzahl, "of M" nur wenn M > N —, Taking part), darunter
+  die Bonus-Challenges (`championship_rules` + Loyalty).
+- Guide-Tab "How It Works" (statisches HTML mit `g-pref`/`g-maxgroup`/`g-loyalpool`-Platzhaltern, die per JS
+  aus `team_size_pref` gefüllt werden): Anmeldung, ELO/Placement mit den 3 Stages, Wünsche inkl.
+  Status-Erklärung, Auslosung, Reveal, Teamname, Abschnitt 7 "Loyalty bonus".
+
+### Entscheidungen / Hintergrund (nicht erneut aufrollen)
+- **Starker Neuling vs. etablierter Fahrer** (Fall StoryVS_TTV vs. GTI_1990, 11/2026): Ein Neuling kann pro
+  Event höchstens ≈ K an μ gewinnen (K = 55·kσ/350, für Neulinge ≈ 31), deshalb ist er die ersten ~10–15
+  Events systematisch zu niedrig eingestuft, auch wenn er die Duelle klar gewinnt (6 von 8 gegen GTI, μ-Abstand
+  nur 16 ≈ 0,5 erwartete Punkte von ~38). Owner lehnt manuelle Einzelkorrektur ausdrücklich ab. Mögliche
+  prinzipielle Lösung (nicht gebaut): K für Fahrer mit hohem σ anheben (Glicko-Idee) und per Backtest mit
+  einem `event_results`-Export prüfen; sonst "ELO-Update direkt vor der Auslosung".
+- Bradley-Terry-Batch-Fit (`batch_fit_ratings`) existiert, wurde für Live-Ratings verworfen (Gewichtung auf
+  das ganze Feld gewünscht).
+- **2er-Teams** nur für gesichertes Rating; **ELO-Basis = Overall** (nicht klassenspezifisch) – Entscheidung
+  steht formal noch aus.
+- Offene Regel-Fragen: Nachmelder nach der Deadline, Abmeldung/Ausfall nach der Auslosung, Mindest-/Maximal-
+  teilnehmer (technisch Min 2·max(2, pref−1), Max 100), Tie-Break.
+- Bekannt: bereits geschlossene Events mit altem falschen `is_dnf` müssten einmal neu synchronisiert werden;
+  für Teamed soll `best_of_events = Events − 1` gelten (bei 4 Events also 3).
 
 ## ⚠️ Supabase ändert ab 30.10.2026 die Data-API-Grants (Hinweis-Mail vom 20.10.2026)
 
@@ -556,7 +713,7 @@ seit Session 9:
    Team-Erstellung funktioniert. **Nachträgliches Bearbeiten bestehender
    Teams ist noch nicht getestet worden** — offener Punkt.
 3. **Multiclass** (zwei parallele Championships/Clubs, gemeinsame Wertung) —
-   **komplett unbegonnen**, technisch unklar wie zu lösen.
+   **seit v1.7 fertig**, s. "Weitere Features seit v1.7".
 
 ## Offene Punkte
 
@@ -570,8 +727,7 @@ seit Session 9:
    den Captains, bevor irgendetwas gebaut wird. Noch nicht begonnen.
 4. **Teams nachträglich bearbeiten** (Championship Setup, Teams-Modus) —
    Erstellung funktioniert, Bearbeiten noch nicht getestet.
-5. **Multiclass-Modus** (Championship Setup) — komplett unbegonnen, braucht
-   eigene Planungsrunde.
+5. ~~Multiclass-Modus~~ — erledigt in v1.7 (s. "Weitere Features seit v1.7").
 6. **Δ7-Snapshot an CET/Club-Wochenrhythmus ausrichten** statt UTC-
    Kalendertag — Design-Entscheidung, noch nicht umgesetzt.
 7. **Ressourceneffizienz beim 10-Minuten-Cron** — Owner will das
@@ -597,7 +753,12 @@ seit Session 9:
 12. **Status-Kacheln** (Supabase OK / RaceNet OK / Event Active) und die
     "LIVE"-Kachel oben rechts sind weiterhin reine Platzhalter ohne
     Funktion — unverändert seit Session 9, noch keine Entscheidung vom
-    Owner, was damit passieren soll.
+    Owner, was damit passieren soll. (Die Fußleiste zeigt inzwischen "X of Y clubs live" und "Last synced".)
+13. **Teamed:** siehe Stand-Überblick oben (Auslosung) und Abschnitt "GRF Teamed" (offene Regelfragen).
+14. **K-Faktor für Neulinge** prüfen (Glicko-Idee, nur nach Backtest) — s. "Entscheidungen / Hintergrund".
+15. **Discord-Alert bei Sync-Ausfall** (s. Stand-Überblick) — nicht umgesetzt.
+16. **Handbook/Discord-Texte** für Teamed bei Bedarf angleichen (Placement-Stages, Loyalty-Anteil,
+    Wunsch-Status).
 
 ## Multi-Club-Ausbau — Status: ABGESCHLOSSEN (Session 10)
 
