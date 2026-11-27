@@ -58,6 +58,8 @@ import time
 import requests
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from scoring_modes import (SCORING_MODES, STANDARD as STANDARD_MODE, valid_mode,
+                           stage_points as _mode_stage_points, hyp_stage_points as _mode_hyp_stage_points)
 
 # ─────────────────────────────────────────────────────────────────────────────
 #  CONFIG
@@ -219,48 +221,97 @@ def get_base_points(position: int, is_dnf: bool) -> int:
 #  — beide Stellen müssen bei Änderungen synchron gehalten werden.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Eigene Punktesysteme pro CLUB: gilt für die angegebene Championship UND jede
-# spätere (start_date >= deren start_date) dieses Clubs. Frühere Championships
-# bleiben unberührt. Die Zahlen müssen mit CLUB_SCORING_INFO in index.html
-# übereinstimmen (kein Admin-UI, bewusste Owner-Entscheidung).
+# Eigene Punktesysteme: die Modi selbst stehen in scoring_modes.py (SCORING_MODES). Welcher Modus
+# für eine Championship gilt, entscheidet _register_custom_scoring() (Reihenfolge s. scoring_modes.py):
+# championships.scoring_mode → Club-Standard (nur für Championships ohne Ergebnisse, wird dann fest
+# eingetragen) → alte Regel unten. Admin: Championship Setup → "Punktesystem".
+#
+# Alte Regel (vor scoring_mode): gilt für die angegebene Championship UND jede spätere
+# (start_date >= deren start_date) dieses Clubs, wenn scoring_mode leer ist.
 CUSTOM_SCORING_CLUBS = {
     # Club 14317, ab Championship "2pBfWYxRdRTDb1tCP" (Session 10 Test, ab 28.10.2026 dauerhaft)
     "14317": {
         "since_championship_id": "2pBfWYxRdRTDb1tCP",
-        "position_points":       [20, 16, 14, 12, 10, 8, 6, 5, 4, 3, 2, 1, 0],
-        "dnf_points":            0,
-        "stage_bonus_points":    1,  # pro gewonnener Stage, AUCH bei DNF (falls vor dem Ausfall gewonnen)
+        "mode":                  "rally2_event",
     },
 }
 
-# championship_id -> Scoring-Konfiguration; wird pro Lauf in sync_championship()
-# über _register_custom_scoring() befüllt (alle get_*_for()-Funktionen lesen hier).
+# championship_id -> Scoring-Konfiguration (Eintrag aus SCORING_MODES); wird pro Lauf in
+# sync_championship() über _register_custom_scoring() befüllt (alle get_*_for()-Funktionen lesen hier).
 CUSTOM_SCORING: dict = {}
 _SCORING_SINCE_START: dict = {}
+_CLUB_SCORING_DEFAULTS: dict | None = None
+SCORING_DEFAULT_PREFIX = "scoring_default:"
 
 
-def _register_custom_scoring(db, club_id, champ_id, start_date) -> bool:
-    """Trägt champ_id in CUSTOM_SCORING ein, falls ihr Club ein eigenes Punktesystem
-    hat und die Championship nicht vor der konfigurierten Start-Championship liegt."""
+def _club_scoring_defaults(db) -> dict:
+    """club_id -> Modus aus system_config ("scoring_default:<club_id>"), einmal pro Lauf geladen."""
+    global _CLUB_SCORING_DEFAULTS
+    if _CLUB_SCORING_DEFAULTS is None:
+        try:
+            rows = db.select("system_config", f"key=like.{SCORING_DEFAULT_PREFIX}*&select=key,value")
+            _CLUB_SCORING_DEFAULTS = {r["key"][len(SCORING_DEFAULT_PREFIX):]: r["value"]
+                                      for r in rows if valid_mode(r.get("value"))}
+        except Exception as ex:
+            log(f"    ⚠ Club-Standard-Punktesysteme nicht ladbar ({ex})")
+            _CLUB_SCORING_DEFAULTS = {}
+    return _CLUB_SCORING_DEFAULTS
+
+
+def _legacy_scoring_mode(db, club_id, champ_id, start_date):
     cfg = CUSTOM_SCORING_CLUBS.get(str(club_id))
     if not cfg or not champ_id:
-        return False
-    if champ_id in CUSTOM_SCORING:
-        return True
+        return None
     since_id = cfg["since_championship_id"]
-    ok = champ_id == since_id
-    if not ok:
-        if since_id not in _SCORING_SINCE_START:
-            try:
-                rows = db.select("championships", f"select=start_date&id=eq.{since_id}&limit=1")
-                _SCORING_SINCE_START[since_id] = (rows[0].get("start_date") if rows else None)
-            except Exception:
-                _SCORING_SINCE_START[since_id] = None
-        first = _SCORING_SINCE_START[since_id]
-        ok = bool(first and start_date and str(start_date)[:10] >= str(first)[:10])
-    if ok:
-        CUSTOM_SCORING[champ_id] = {k: cfg[k] for k in ("position_points", "dnf_points", "stage_bonus_points")}
-    return ok
+    if champ_id == since_id:
+        return cfg["mode"]
+    if since_id not in _SCORING_SINCE_START:
+        try:
+            rows = db.select("championships", f"select=start_date&id=eq.{since_id}&limit=1")
+            _SCORING_SINCE_START[since_id] = (rows[0].get("start_date") if rows else None)
+        except Exception:
+            _SCORING_SINCE_START[since_id] = None
+    first = _SCORING_SINCE_START[since_id]
+    return cfg["mode"] if (first and start_date and str(start_date)[:10] >= str(first)[:10]) else None
+
+
+def resolve_scoring_mode(db, club_id, champ_id, start_date, test: bool = False):
+    """Modus-Schlüssel dieser Championship (oder None = GRF-Standard), s. scoring_modes.py."""
+    mode = None
+    try:
+        rows = db.select("championships", f"select=scoring_mode&id=eq.{champ_id}&limit=1")
+        mode = rows[0].get("scoring_mode") if rows else None
+    except Exception:
+        mode = None   # Spalte fehlt (SQL noch nicht ausgeführt) → alte Regel
+    if mode is None:
+        default = _club_scoring_defaults(db).get(str(club_id))
+        if default and not db.exists("event_results", f"championship_id=eq.{champ_id}&select=id"):
+            mode = default
+            if not test:
+                try:
+                    db.patch("championships", f"id=eq.{champ_id}", {"scoring_mode": default})
+                    log(f"    🎯 Club-Standard-Punktesystem '{default}' für diese Championship festgelegt")
+                except Exception as ex:
+                    log(f"    ⚠ scoring_mode nicht speicherbar ({ex})")
+    if mode is None:
+        mode = _legacy_scoring_mode(db, club_id, champ_id, start_date)
+    return None if (mode is None or mode == STANDARD_MODE) else (mode if mode in SCORING_MODES else None)
+
+
+def _register_custom_scoring(db, club_id, champ_id, start_date, test: bool = False) -> bool:
+    """Trägt champ_id in CUSTOM_SCORING ein, falls für sie ein eigenes Punktesystem gilt."""
+    if not champ_id:
+        return False
+    CUSTOM_SCORING.pop(champ_id, None)
+    mode = resolve_scoring_mode(db, club_id, champ_id, start_date, test=test)
+    if mode:
+        CUSTOM_SCORING[champ_id] = {**SCORING_MODES[mode], "key": mode}
+    return bool(mode)
+
+
+def is_per_stage_scoring(championship_id: str) -> bool:
+    cfg = CUSTOM_SCORING.get(championship_id)
+    return bool(cfg and cfg.get("per_stage"))
 
 
 def get_base_points_for(position: int, is_dnf: bool, championship_id: str) -> int:
@@ -452,6 +503,13 @@ class SupabaseClient:
         r = requests.delete(
             f"{self.url}/rest/v1/{table}?{filters}",
             headers=self.headers, timeout=15,
+        )
+        r.raise_for_status()
+
+    def patch(self, table: str, filters: str, data: dict) -> None:
+        r = requests.patch(
+            f"{self.url}/rest/v1/{table}?{filters}",
+            headers={**self.headers, "Prefer": "return=minimal"}, json=data, timeout=15,
         )
         r.raise_for_status()
 
@@ -806,11 +864,30 @@ def sync_event(db: SupabaseClient, client,
 
     stage_bonus_pts = get_stage_bonus_points_for(championship_id)
 
+    # Pro-Stage-Wertung (scoring_modes, per_stage): jede Stage einzeln, letzte Stage = Power
+    # Stage. Reihenfolge aus `stages` (nicht stage_data — dort stehen Stages ohne
+    # leaderboardID vorne). Punkte ersetzen die Positionspunkte, auch bei Event-DNF.
+    per_stage_pts = None
+    if is_per_stage_scoring(championship_id):
+        ordered = []
+        for st in stages:
+            ents = leaderboards.get(st.get("leaderboardID"), []) if st.get("leaderboardID") else []
+            mx = stage_max_ms((st.get("stageSettings") or {}).get("distance"))
+            ordered.append([(e.get("displayName", ""), time_str_to_ms(e.get("time", "")),
+                             is_dnf_ms(time_str_to_ms(e.get("time", "")), mx))
+                            for e in ents if e.get("displayName")])
+        per_stage_pts = _mode_stage_points(CUSTOM_SCORING[championship_id], ordered)
+
+    def _base(name, pos, dnf):
+        if per_stage_pts is not None:
+            return per_stage_pts.get(name, 0)
+        return get_base_points_for(pos, dnf, championship_id)
+
     event_rows = []
 
     for pos, name in enumerate(finishers, start=1):
         info  = driver_info[name]
-        base  = get_base_points_for(pos, False, championship_id)
+        base  = _base(name, pos, False)
         cr    = car_ratings.get(info["vehicle"], 1.0)
         crpts = round(base * cr, 2)
         bonus = stage_wins_by_driver.get(name, 0) * stage_bonus_pts
@@ -835,7 +912,7 @@ def sync_event(db: SupabaseClient, client,
 
     for name in dnfs:
         info  = driver_info[name]
-        base  = get_base_points_for(0, True, championship_id)
+        base  = _base(name, 0, True)
         cr    = car_ratings.get(info["vehicle"], 1.0)
         crpts = round(base * cr, 2)
         # Stage-Bonus bleibt bei DNF erhalten (für Stages VOR dem Ausfall
@@ -1117,9 +1194,6 @@ def sync_championship(db: SupabaseClient, client,
 
     log(f"  📋 {champ_name} ({champ_id})")
 
-    if _register_custom_scoring(db, club_id, champ_id, start):
-        log("    🎯 Eigenes Punktesystem dieses Clubs aktiv")
-
     if not test:
         db.upsert("championships", {
             "id":            champ_id,
@@ -1129,6 +1203,10 @@ def sync_championship(db: SupabaseClient, client,
             "end_date":      end,
             "vehicle_class": veh_class,
         }, on_conflict="id")
+
+    # Nach dem Upsert: die Zeile existiert, ein Club-Standard kann dort festgeschrieben werden.
+    if _register_custom_scoring(db, club_id, champ_id, start, test=test):
+        log(f"    🎯 Eigenes Punktesystem aktiv: {CUSTOM_SCORING[champ_id]['key']}")
 
     car_ratings = db.get_car_ratings(champ_id)
     if car_ratings:
@@ -1437,9 +1515,27 @@ def _mc_merge_event(db: "SupabaseClient", main: dict, main_ev: dict,
     finishers = sorted([k for k in info if not is_dnf[k] and k not in invalid], key=lambda k: total.get(k, 0))
     dnfs      = [k for k in info if is_dnf[k] and k not in invalid]
 
+    # Pro-Stage-Wertung (scoring_modes): nur zählende Läufe; Stage-Reihenfolge aus main_stages
+    # (letzte = Power Stage, auch wenn dort noch keine Zeiten stehen).
+    per_stage_pts = None
+    if is_per_stage_scoring(champ_id):
+        rows_by_no = dict(stage_data)
+        def _ent(no, r):
+            return ((r["driver_name"], r["_src"]), r.get("time_ms"),
+                    is_dnf_ms(r.get("time_ms"), stage_max_ms(dist_by_no.get(no))))
+        ordered_nos = sorted(stage_id_by_no)
+        counting = [[_ent(no, r) for r in rows_by_no.get(no, [])
+                     if (r["driver_name"], r["_src"]) not in invalid] for no in ordered_nos]
+        per_stage_pts = _mode_stage_points(CUSTOM_SCORING[champ_id], counting)
+        own_by_key: dict = {}
+        for i_no, no in enumerate(ordered_nos):
+            for r in rows_by_no.get(no, []):
+                k, t, d = _ent(no, r)
+                own_by_key.setdefault(k, [None] * len(ordered_nos))[i_no] = (t, d)
+
     def _row(k, pos, dnf):
         i     = info[k]
-        base  = get_base_points_for(pos, dnf, champ_id)
+        base  = per_stage_pts.get(k, 0) if per_stage_pts is not None else get_base_points_for(pos, dnf, champ_id)
         cr    = car_ratings.get(i["vehicle"], 1.0)
         crpts = round(base * cr, 2)
         bonus = wins.get(k, 0) * bonus_per_win
@@ -1468,6 +1564,9 @@ def _mc_merge_event(db: "SupabaseClient", main: dict, main_ev: dict,
         else:
             hyp_pos = 1 + sum(1 for f in finishers if total.get(f, 0) < total.get(k, 0))
             hyp_pts = round(get_base_points_for(hyp_pos, False, champ_id) * cr, 2)
+        if per_stage_pts is not None:
+            hyp_pts = round(_mode_hyp_stage_points(CUSTOM_SCORING[champ_id], counting,
+                                                   own_by_key.get(k, [])) * cr, 2)
         return {
             "event_id": ev_id, "championship_id": champ_id,
             "driver_name": k[0], "driver_id": i["driver_id"],
@@ -1608,7 +1707,7 @@ def sync_multiclass(db: "SupabaseClient", test: bool = False, remerge_all: bool 
     """
     from datetime import date, timedelta
     cutoff = (date.today() - timedelta(days=14)).isoformat()
-    filt = "select=id,club_id,end_date,multiclass_partners,double_starter_rule,best_of_events&multiclass_partners=neq.%7B%7D"
+    filt = "select=id,club_id,start_date,end_date,multiclass_partners,double_starter_rule,best_of_events&multiclass_partners=neq.%7B%7D"
     mains = [c for c in db.select_all("championships", filt)
              if isinstance(c.get("multiclass_partners"), list) and c["multiclass_partners"]
              and (remerge_all or not c.get("end_date") or c["end_date"] >= cutoff)]
@@ -1624,6 +1723,8 @@ def sync_multiclass(db: "SupabaseClient", test: bool = False, remerge_all: bool 
     for main in mains:
         partners = main["multiclass_partners"]
         rule = main.get("double_starter_rule") or "worst"
+        if main["id"] not in CUSTOM_SCORING:   # z.B. --remerge alter Championships ohne Sync in diesem Lauf
+            _register_custom_scoring(db, main.get("club_id"), main["id"], main.get("start_date"), test=test)
         log(f"\n🔀 Multiclass: {main['id']} + {len(partners)} Partner ({', '.join(partners)}), Regel={rule}")
 
         ev_cols = "select=id,championship_id,round_number,status,location,start_date"

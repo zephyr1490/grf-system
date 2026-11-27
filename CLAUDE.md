@@ -378,9 +378,21 @@ in `index.html` einbauen (Muster: bestehende `.faq-card`-Einträge dort).
   (`stageMaxText`, Stufen müssen mit dem Sync übereinstimmen). DNF = exakt die Maximalzeit. Streckenlänge
   kommt aus `stages.distance_km` (Spalten via `route_columns.sql`, Nachfüllen `route_backfill.py`).
 - **Stage Interview:** zusätzlich letzter Schritt "Rally Summary" für das ganze Event (leeren löscht).
-- **Custom-Scoring Club 14317 (Group Rally2):** ab Championship `2pBfWYxRdRTDb1tCP` dauerhaft eigenes
-  System (Positionspunkte 20,16,14,12,10,8,6,5,4,3,2,1,0, DNF 0, +1 pro gewonnener Stage, auch bei DNF);
-  `CUSTOM_SCORING_CLUBS` in `grf_sync.py` muss mit `CLUB_SCORING_INFO` in `index.html` übereinstimmen.
+- **Custom-Scoring / Punktemodi (28.11.2026, noch nicht deployt):** Modi stehen in `scoring_modes.py`
+  (`SCORING_MODES`, gespiegelt als `SCORING_MODES` in `index.html` — synchron halten):
+  `rally2_event` = bisherige Group-Rally2-Regel (Positionspunkte 20,16,14,12,10,8,6,5,4,3,2,1,0 nach
+  Event-Gesamtzeit, DNF 0, +1 pro Stage-Sieg, auch bei DNF); `rally2_stage` = neue Regel (gleiche Punktefolge
+  **pro Stage**, letzte Stage = Power Stage ×2, keine Punkte ohne gültige Zeit, Event-DNF behält Stage-Punkte,
+  gleiche Zeit = gleicher Platz, kein Stage-Sieg-Bonus); `standard` = GRF-Standard.
+  Auflösung je Championship (`grf_sync.resolve_scoring_mode`): `championships.scoring_mode` (SQL
+  `scoring_mode.sql`) → Club-Standard (`system_config` `scoring_default:<club_id>`, gilt nur für
+  Championships **ohne** `event_results`; der Sync schreibt ihn dann fest in `scoring_mode`) → alte Regel
+  `CUSTOM_SCORING_CLUBS` (14317 ab `2pBfWYxRdRTDb1tCP` → `rally2_event`). Admin → Championship Setup →
+  "Punktesystem": Dropdown, "ALS CLUB-STANDARD SETZEN", "PUNKTE NEU BERECHNEN" (`/scoring/recompute`, rechnet
+  `event_results` einer Championship nur aus Supabase-Daten neu — nötig nach Moduswechsel, da der Sync fertige
+  Events nicht neu verarbeitet). Endpunkte: `GET /scoring/config`, `POST /scoring/club-default`.
+  Plan Group Rally2: aktuelle Championship läuft mit `rally2_event` zu Ende, Club-Standard `rally2_stage` für
+  alle künftigen. `CLUB_SCORING_INFO` in `index.html` schaltet weiterhin pro Club die Tabs Standings/Rules frei.
 - **Changelog:** `CHANGELOG`-Array in `index.html` (neueste zuerst), plus **Versions-Badge von Hand**
   (`#site-version-badge`). v1.8 (21.11.2026, "GRF Teamed"): knappe Einzeiler (Teamed, Placement,
   Loyalty-Anteil, Maximalzeit, Rally Summary, Rally2-Punkte, CR-Hintergrundjob). Stil: sachlich, kurz.

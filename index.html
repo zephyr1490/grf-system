@@ -2394,6 +2394,19 @@ textarea.inp-std { resize:vertical; }
                 </div>
               </div>
               <div style="font-size:10px;color:#444;margin-top:-6px;">BEST OF leer = alle Events zählen, sonst wird automatisch das schlechteste gestrichen</div>
+              <!-- PUNKTESYSTEM (scoring_modes.py / SCORING_MODES): pro Championship wählbar, plus
+                   Club-Standard für künftige Championships ohne Ergebnisse -->
+              <div style="border:1px solid #2a2a2a; padding:8px 10px; background:#151617;">
+                <label class="inp-lbl">PUNKTESYSTEM</label>
+                <select id="cs-e-scoring" class="inp-std" onchange="csScoringHint()"></select>
+                <div id="cs-e-scoring-hint" style="font-size:10px;color:#555;margin-top:6px;"></div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
+                  <button type="button" class="btn-gray" onclick="csScoringSetClubDefault()">ALS CLUB-STANDARD SETZEN</button>
+                  <button type="button" class="btn-gray" onclick="csScoringClearClubDefault()">STANDARD ENTFERNEN</button>
+                  <button type="button" class="btn-gray" onclick="csScoringRecompute()">PUNKTE NEU BERECHNEN</button>
+                </div>
+                <div id="cs-e-scoring-status" style="font-size:10px;color:#888;margin-top:6px;"></div>
+              </div>
               <!-- MULTICLASS: verknüpft Partner-Clubs/-Championships; deren Zeiten werden mit dieser
                    (Haupt-)Championship zu EINER Wertung zusammengeführt (Sync-Merge, s. grf_sync.py) -->
               <div style="border:1px solid #2a2a2a; padding:8px 10px; background:#151617;">
@@ -3727,14 +3740,28 @@ const CLUB_PAGE_ROUTE = { '23799': 'themed', '39230': 'teamed' };
 // synchron gehalten werden.
 const CLUB_SCORING_INFO = {
   '14317': {
-    // Eigenes Punktesystem gilt ab dieser Championship UND für jede spätere
-    // (start_date >=) dieses Clubs — frühere Championships bleiben beim
-    // GRF-Standard / RaceNet-Platzierung. Identisch zu CUSTOM_SCORING_CLUBS
-    // in grf_sync.py halten.
+    // Alte Regel (gilt, solange championships.scoring_mode leer ist): eigenes
+    // Punktesystem ab dieser Championship UND für jede spätere (start_date >=).
+    // Identisch zu CUSTOM_SCORING_CLUBS in grf_sync.py halten.
     championshipId:   '2pBfWYxRdRTDb1tCP',
-    positionPoints:   [20, 16, 14, 12, 10, 8, 6, 5, 4, 3, 2, 1, 0],
-    dnfPoints:        0,
-    stageBonusPoints: 1,
+    mode:             'rally2_event',
+  },
+};
+
+// Punktesysteme — identisch zu SCORING_MODES in scoring_modes.py halten (Anzeige + Admin-Dropdown).
+// Welcher Modus gilt: championships.scoring_mode ('standard' = GRF-Standard), sonst die alte Regel oben.
+const SCORING_MODES = {
+  rally2_event: {
+    label: 'Rally2 — event result + stage wins (20-16-14…, +1 per stage win)',
+    perStage: false,
+    positionPoints: [20, 16, 14, 12, 10, 8, 6, 5, 4, 3, 2, 1, 0],
+    dnfPoints: 0, stageBonusPoints: 1, powerStageMultiplier: 1,
+  },
+  rally2_stage: {
+    label: 'Rally2 — points per stage (20-16-14…), power stage ×2',
+    perStage: true,
+    positionPoints: [20, 16, 14, 12, 10, 8, 6, 5, 4, 3, 2, 1, 0],
+    dnfPoints: 0, stageBonusPoints: 0, powerStageMultiplier: 2,
   },
 };
 
@@ -3751,11 +3778,19 @@ async function getScoringFirstStart(scoring) {
   }
   return _scoringFirstStart[id];
 }
-async function scoringApplies(scoring, champ) {
-  if (!scoring || !champ) return false;
-  if (champ.id === scoring.championshipId) return true;
+// Modus-Schlüssel der Championship oder null (= GRF-Standard / RaceNet-Wertung).
+// Ohne scoring_mode-Spalte (älterer Stand) bzw. bei NULL gilt die alte Regel.
+async function scoringModeFor(scoring, champ) {
+  if (!champ) return null;
+  if (champ.scoring_mode) return SCORING_MODES[champ.scoring_mode] ? champ.scoring_mode : null;
+  if (!scoring) return null;
+  if (champ.id === scoring.championshipId) return scoring.mode;
   const first = await getScoringFirstStart(scoring);
-  return !!(first && champ.start_date && String(champ.start_date).slice(0, 10) >= String(first).slice(0, 10));
+  return (first && champ.start_date && String(champ.start_date).slice(0, 10) >= String(first).slice(0, 10))
+    ? scoring.mode : null;
+}
+async function scoringApplies(scoring, champ) {
+  return !!(await scoringModeFor(scoring, champ));
 }
 
 // Directory wird an mehreren Stellen gerendert (voller "Clubs"-Tab +
@@ -3883,6 +3918,7 @@ function backToClubDirectory() {
 // zeitig sichtbar, daher reichen einfache Globals statt einer Map).
 let _clubDetailId          = null;
 let _clubDetailChampId     = null;
+let _clubDetailChamp       = null;   // komplette championships-Zeile (u.a. scoring_mode)
 let _clubDetailEvents      = [];
 let _clubDetailActiveEvent = null;
 let _clubDetailStatsLoaded     = false; // Egress-schonend: Stats erst bei Bedarf laden, s.u.
@@ -4316,7 +4352,7 @@ async function loadClubChampionshipStats(clubId, winsId, podiumsId) {
   // eigene Berechnung, jede andere nutzt championship_standings (RaceNets
   // eigene Platzierung) — exakt wie ein generischer Club.
   try {
-    const champs = await sbAll('championships', `select=id,start_date&club_id=eq.${encodeURIComponent(clubId)}&order=start_date.asc`);
+    const champs = await sbAll('championships', `select=id,start_date,scoring_mode&club_id=eq.${encodeURIComponent(clubId)}&order=start_date.asc`);
     const winsCount    = {};
     const podiumsCount = {};
 
@@ -4429,8 +4465,15 @@ async function loadScoredClubStandings(clubId, scoring) {
   // sonst die konfigurierte Start-Championship.
   let championshipId = scoring.championshipId;
   try {
-    const newest = await sb('championships', `select=id,start_date&club_id=eq.${encodeURIComponent(clubId)}&order=start_date.desc&limit=1`);
-    if (newest.length && await scoringApplies(scoring, newest[0])) championshipId = newest[0].id;
+    // Zuerst die im Club gerade gezeigte Championship (laufendes Event bevorzugt), dann die neueste.
+    if (!_clubDetailChamp || String(_clubDetailChamp.club_id) !== String(clubId)) await loadClubResults(clubId);
+    const shown = (_clubDetailChamp && String(_clubDetailChamp.club_id) === String(clubId)) ? _clubDetailChamp : null;
+    if (shown && await scoringApplies(scoring, shown)) {
+      championshipId = shown.id;
+    } else {
+      const newest = await sb('championships', `select=id,start_date,scoring_mode&club_id=eq.${encodeURIComponent(clubId)}&order=start_date.desc&limit=1`);
+      if (newest.length && await scoringApplies(scoring, newest[0])) championshipId = newest[0].id;
+    }
   } catch (e) { /* Fallback: Start-Championship */ }
   setHTML('cd-standings-scored-tbody', '<tr><td colspan="4"><div class="empty"><div class="empty-title">LOADING…</div></div></td></tr>');
   setHTML('cd-standings-scored-slim-tbody', '<tr><td colspan="4"><div class="empty"><div class="empty-title">LOADING…</div></div></td></tr>');
@@ -4545,7 +4588,7 @@ async function loadScoredClubStandings(clubId, scoring) {
  * CLUB_SCORING_INFO generiert (kein Netzwerk-Aufruf, kein separat
  * gepflegter Text, der von den echten Zahlen abweichen könnte).
  */
-function renderClubRules(clubId) {
+async function renderClubRules(clubId) {
   const container = $('cd-rules-content');
   if (!container) return;
 
@@ -4554,26 +4597,46 @@ function renderClubRules(clubId) {
     container.innerHTML = '<div class="empty"><div class="empty-title">NO CUSTOM RULES FOR THIS CLUB</div></div>';
     return;
   }
+  if (!_clubDetailChamp || String(_clubDetailChamp.club_id) !== String(clubId)) {
+    await loadClubResults(clubId);
+  }
+  const modeKey = await scoringModeFor(scoring, _clubDetailChamp);
+  const m = SCORING_MODES[modeKey];
+  if (!m) {
+    container.innerHTML = '<p style="margin:0;">This championship uses the standard RaceNet points.</p>';
+    return;
+  }
 
-  const posRows = scoring.positionPoints.map((pts, i) => {
-    const isLast = i + 1 === scoring.positionPoints.length;
+  const mult = m.powerStageMultiplier || 1;
+  const posRows = m.positionPoints.map((pts, i) => {
+    const isLast = i + 1 === m.positionPoints.length;
     const label  = isLast ? `P${i + 1}+` : `P${i + 1}`;
     return `
     <div class="improved-row">
       <div class="improved-rank" style="width:auto;font-size:16px;">${label}</div>
       <div class="improved-name"></div>
-      <div class="improved-delta">${pts}</div>
+      <div class="improved-delta">${pts}${m.perStage && mult !== 1 ? `<span style="color:#666;"> / ${pts * mult}</span>` : ''}</div>
     </div>`;
   }).join('');
 
-  container.innerHTML = `
+  const W = s => `<strong style="color:var(--white);">${s}</strong>`;
+  container.innerHTML = m.perStage ? `
+    <p style="margin:0 0 14px;">This club uses its own scoring system for this championship: every stage is scored on its own.</p>
+
+    <div class="col-hdr" style="margin:0 0 4px;">STAGE POINTS${mult !== 1 ? ` <span class="col-hdr-right">STAGE / POWER STAGE</span>` : ''}</div>
+    <div style="margin-bottom:14px;">${posRows}</div>
+
+    ${mult !== 1 ? `<p style="margin:0 0 6px;">${W('Power stage:')} the last stage of each event counts ×${mult}.</p>` : ''}
+    <p style="margin:0 0 6px;">${W('Event points')} = sum of all stage points.</p>
+    <p style="margin:0;">${W('DNF:')} no points on a stage without a valid time. Points from stages driven before retiring are kept.</p>
+  ` : `
     <p style="margin:0 0 14px;">This club uses its own scoring system for this championship — different from the GRF standard points table.</p>
 
     <div class="col-hdr" style="margin:0 0 4px;">POSITION POINTS</div>
     <div style="margin-bottom:14px;">${posRows}</div>
 
-    <p style="margin:0 0 6px;"><strong style="color:var(--white);">Stage bonus:</strong> +${scoring.stageBonusPoints} point${scoring.stageBonusPoints === 1 ? '' : 's'} for every stage win (fastest time on that stage), on top of the position points above.</p>
-    <p style="margin:0;"><strong style="color:var(--white);">DNF:</strong> ${scoring.dnfPoints} position points if you don't finish the event — but any stage bonus points earned on stages completed before retiring are kept.</p>
+    <p style="margin:0 0 6px;">${W('Stage bonus:')} +${m.stageBonusPoints} point${m.stageBonusPoints === 1 ? '' : 's'} for every stage win (fastest time on that stage), on top of the position points above.</p>
+    <p style="margin:0;">${W('DNF:')} ${m.dnfPoints} position points if you don't finish the event — but any stage bonus points earned on stages completed before retiring are kept.</p>
   `;
 }
 
@@ -4608,6 +4671,7 @@ async function loadClubResults(clubId) {
     }
 
     _clubDetailChampId = champ.id;
+    _clubDetailChamp   = champ;
 
     const evs = await sb('events', `select=*&championship_id=eq.${_clubDetailChampId}&order=round_number.asc`);
     _clubDetailEvents = evs;
@@ -9304,6 +9368,7 @@ async function csLoadExistingChampionship(champId) {
   $('cs-e-season').value    = c.season_number || '';
   $('cs-e-narrative').value = c.narrative || '';
   $('cs-e-bestof').value    = c.best_of_events || '';
+  await csScoringLoad(c);
   await csMcLoad(c);
   setText('cs-status-badge', '');
   $('cs-status-badge').innerHTML = csComputeStatusBadge(c.start_date, c.end_date);
@@ -9570,6 +9635,87 @@ function csMcAddRow(selectedId) {
   list.appendChild(row);
 }
 
+// ── PUNKTESYSTEM (Championship Setup) ─────────────────────────────────────
+// Leer = automatisch: Club-Standard (wird beim nächsten Sync fest eingetragen, solange die
+// Championship noch keine Ergebnisse hat), sonst alte Regel (CLUB_SCORING_INFO) bzw. GRF-Standard.
+let _csScoringClub = null, _csScoringClubDefault = null, _csScoringLoaded = false, _csScoringSaved = '';
+const _csModeLabel = k => k === 'standard' ? 'GRF standard' : (SCORING_MODES[k]?.label || k);
+
+async function csScoringLoad(c) {
+  _csScoringLoaded = false;
+  _csScoringClub = c.club_id ? String(c.club_id) : null;
+  _csScoringSaved = c.scoring_mode || '';
+  const sel = $('cs-e-scoring');
+  sel.innerHTML = '<option value="">Automatisch (Club-Standard / bisherige Regel)</option>' +
+    ['standard', ...Object.keys(SCORING_MODES)].map(k => `<option value="${k}">${escapeHtml(_csModeLabel(k))}</option>`).join('');
+  sel.value = _csScoringSaved;
+  setText('cs-e-scoring-status', '');
+  _csScoringClubDefault = null;
+  if (!('scoring_mode' in c)) {     // SQL (scoring_mode.sql) noch nicht ausgeführt
+    sel.disabled = true;
+    setText('cs-e-scoring-hint', '⚠ Spalte championships.scoring_mode fehlt — scoring_mode.sql ausführen.');
+    return;
+  }
+  sel.disabled = false;
+  _csScoringLoaded = true;
+  if (_csScoringClub) {
+    try {
+      const cfg = await adminFetch(`/scoring/config?club_id=${encodeURIComponent(_csScoringClub)}`, null, 'GET');
+      _csScoringClubDefault = cfg.club_default || null;
+    } catch (e) { setText('cs-e-scoring-status', `⚠ Club-Standard nicht ladbar: ${e.message}`); }
+  }
+  csScoringHint();
+}
+
+function csScoringHint() {
+  const v = $('cs-e-scoring')?.value || '';
+  const def = _csScoringClubDefault ? _csModeLabel(_csScoringClubDefault) : '— keiner —';
+  const legacy = CLUB_SCORING_INFO[_csScoringClub];
+  let txt = `Club-Standard: ${def}.`;
+  if (!v) txt += _csScoringClubDefault
+    ? ' Automatisch = Club-Standard, sofern diese Championship noch keine Ergebnisse hat; sonst bisherige Regel.'
+    : (legacy ? ` Automatisch = bisherige Regel (${_csModeLabel(legacy.mode)} ab ${legacy.championshipId}).` : ' Automatisch = GRF-Standard.');
+  if (v !== _csScoringSaved) txt += ' Nach dem Speichern bei vorhandenen Ergebnissen "PUNKTE NEU BERECHNEN" drücken.';
+  setText('cs-e-scoring-hint', txt);
+}
+
+async function csScoringSetClubDefault() {
+  const v = $('cs-e-scoring')?.value || '';
+  if (!_csScoringClub) { setText('cs-e-scoring-status', '⚠ Championship hat keine club_id.'); return; }
+  if (!v) { setText('cs-e-scoring-status', '⚠ Erst ein Punktesystem wählen (nicht "Automatisch").'); return; }
+  if (!confirm(`"${_csModeLabel(v)}" als Standard für Club ${_csScoringClub} setzen?\n\nGilt für alle künftigen Championships dieses Clubs (ohne eigenes Punktesystem und noch ohne Ergebnisse). Laufende und alte Championships bleiben unverändert.`)) return;
+  try {
+    await adminFetch('/scoring/club-default', { club_id: _csScoringClub, mode: v });
+    _csScoringClubDefault = v;
+    setText('cs-e-scoring-status', `✓ Club-Standard gesetzt: ${_csModeLabel(v)}`);
+    csScoringHint();
+  } catch (e) { setText('cs-e-scoring-status', `❌ ${e.message}`); }
+}
+
+async function csScoringClearClubDefault() {
+  if (!_csScoringClub || !_csScoringClubDefault) { setText('cs-e-scoring-status', 'Kein Club-Standard gesetzt.'); return; }
+  if (!confirm(`Club-Standard für Club ${_csScoringClub} entfernen?`)) return;
+  try {
+    await adminFetch('/scoring/club-default', { club_id: _csScoringClub, mode: null });
+    _csScoringClubDefault = null;
+    setText('cs-e-scoring-status', '✓ Club-Standard entfernt.');
+    csScoringHint();
+  } catch (e) { setText('cs-e-scoring-status', `❌ ${e.message}`); }
+}
+
+async function csScoringRecompute() {
+  if (!_csCurrentChampId) return;
+  if (($('cs-e-scoring')?.value || '') !== _csScoringSaved) {
+    setText('cs-e-scoring-status', '⚠ Erst speichern (SAVE), dann neu berechnen.'); return;
+  }
+  if (!confirm('Punkte aller Events dieser Championship mit dem gespeicherten Punktesystem neu berechnen?')) return;
+  setText('cs-e-scoring-status', '⏳ Berechne…');
+  try {
+    const r = await adminFetch('/scoring/recompute', { championship_id: _csCurrentChampId });
+    setText('cs-e-scoring-status', `✓ ${r.updated} Ergebnis(se) in ${r.events || 0} Event(s) neu berechnet — ${_csModeLabel(r.mode)}`);
+  } catch (e) { setText('cs-e-scoring-status', `❌ ${e.message}`); }
+}
+
 async function csMcLoad(c) {
   const partners = Array.isArray(c.multiclass_partners) ? c.multiclass_partners : [];
   $('cs-e-mc-on').checked = partners.length > 0;
@@ -9618,8 +9764,10 @@ async function csSaveAll() {
         narrative:     $('cs-e-narrative')?.value.trim(),
         best_of_events: $('cs-e-bestof')?.value ? parseInt($('cs-e-bestof').value) : null,
         ...csMcCollect(),
+        ...(_csScoringLoaded ? { scoring_mode: $('cs-e-scoring')?.value || '' } : {}),
       }
     });
+    if (_csScoringLoaded) { _csScoringSaved = $('cs-e-scoring')?.value || ''; csScoringHint(); }
   } catch (e) { errors.push(`Championship: ${e.message}`); }
 
   // 2) CR-Werte
