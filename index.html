@@ -2404,6 +2404,7 @@ textarea.inp-std { resize:vertical; }
                   <button type="button" class="btn-gray" onclick="csScoringSetClubDefault()">ALS CLUB-STANDARD SETZEN</button>
                   <button type="button" class="btn-gray" onclick="csScoringClearClubDefault()">STANDARD ENTFERNEN</button>
                   <button type="button" class="btn-gray" onclick="csScoringRecompute()">PUNKTE NEU BERECHNEN</button>
+                  <button type="button" class="btn-gray" onclick="csScoringPreview()" title="Rechnet mit dem gewählten Punktesystem, speichert nichts">VORSCHAU</button>
                 </div>
                 <div id="cs-e-scoring-status" style="font-size:10px;color:#888;margin-top:6px;"></div>
               </div>
@@ -9714,6 +9715,140 @@ async function csScoringRecompute() {
     const r = await adminFetch('/scoring/recompute', { championship_id: _csCurrentChampId });
     setText('cs-e-scoring-status', `✓ ${r.updated} Ergebnis(se) in ${r.events || 0} Event(s) neu berechnet — ${_csModeLabel(r.mode)}`);
   } catch (e) { setText('cs-e-scoring-status', `❌ ${e.message}`); }
+}
+
+// ── PUNKTESYSTEM-VORSCHAU (speichert nichts, /scoring/preview) ─────────────
+let _csPrev = null, _csPrevStages = false;
+
+async function csScoringPreview() {
+  if (!_csCurrentChampId) return;
+  const mode = $('cs-e-scoring')?.value || _csScoringClubDefault || '';
+  if (!mode) { setText('cs-e-scoring-status', '⚠ Für die Vorschau ein Punktesystem im Dropdown wählen.'); return; }
+  setText('cs-e-scoring-status', '⏳ Vorschau wird berechnet…');
+  try {
+    _csPrev = await adminFetch('/scoring/preview', { championship_id: _csCurrentChampId, mode });
+    _csPrevStages = _csPrev.per_stage;
+    setText('cs-e-scoring-status', '');
+    csPrevRender();
+  } catch (e) { setText('cs-e-scoring-status', `❌ ${e.message}`); }
+}
+
+function _csPrevNum(n) { return Number.isInteger(n) ? String(n) : (Math.round(n * 100) / 100).toString(); }
+function _csPrevEvLabel(e) { return `R${e.round ?? '?'}${e.status === 1 ? '*' : ''}`; }
+
+function csPrevRender() {
+  const p = _csPrev; if (!p) return;
+  let ov = $('cs-prev-overlay');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'cs-prev-overlay';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.8);overflow:auto;padding:30px 20px;';
+    ov.onclick = ev => { if (ev.target === ov) ov.remove(); };
+    document.body.appendChild(ov);
+  }
+  const evs = p.events;
+  const stagesOn = _csPrevStages && p.per_stage;
+  const th = 'style="padding:4px 8px;border-bottom:1px solid #333;color:#aaa;text-align:right;white-space:nowrap;"';
+  const td = 'style="padding:3px 8px;border-bottom:1px solid #1d1d1d;text-align:right;white-space:nowrap;"';
+  const tdDim = 'style="padding:3px 8px;border-bottom:1px solid #1d1d1d;text-align:right;white-space:nowrap;color:#888;"';
+  const head = ['<th ' + th + '>#</th>', '<th ' + th + '>Δ</th>', '<th ' + th.replace('right', 'left') + '>DRIVER</th>'];
+  evs.forEach(e => {
+    if (stagesOn) for (let i = 0; i < e.stages; i++)
+      head.push(`<th ${th}>${_csPrevEvLabel(e)} SS${i + 1}${i === e.stages - 1 ? ' ⚡' : ''}</th>`);
+    head.push(`<th ${th} title="${escapeHtml(e.name || '')}">${_csPrevEvLabel(e)}${stagesOn ? ' Σ' : ''}</th>`);
+  });
+  head.push(`<th ${th}>TOTAL NEU</th>`, `<th ${th}>JETZT</th>`);
+  const rows = p.drivers.map(d => {
+    const delta = d.rank_old - d.rank_new;
+    const dTxt = delta > 0 ? `<span style="color:#4caf50">▲${delta}</span>` : delta < 0 ? `<span style="color:#e05050">▼${-delta}</span>` : '<span style="color:#555">–</span>';
+    const cells = [`<td ${td}>${d.rank_new}</td>`, `<td ${td}>${dTxt}</td>`, `<td ${td.replace('right', 'left')}>${escapeHtml(d.name)}</td>`];
+    evs.forEach(e => {
+      const x = d.events[e.id];
+      if (stagesOn) for (let i = 0; i < e.stages; i++)
+        cells.push(`<td ${tdDim}>${x && x.stages ? _csPrevNum(x.stages[i] || 0) : '·'}</td>`);
+      cells.push(`<td ${td}>${x ? `<b>${_csPrevNum(x.new)}</b>${x.dnf ? ' <span style="color:#e05050">DNF</span>' : ''} <span style="color:#666">(${_csPrevNum(x.old)})</span>` : '<span style="color:#444">—</span>'}</td>`);
+    });
+    cells.push(`<td ${td}><b style="color:var(--white)">${_csPrevNum(d.total_new)}</b></td>`,
+               `<td ${td}><span style="color:#888">${_csPrevNum(d.total_old)} (P${d.rank_old})</span></td>`);
+    return `<tr>${cells.join('')}</tr>`;
+  }).join('');
+  const bestOf = p.championship.best_of_events ? ` · Best ${p.championship.best_of_events} Events zählen` : '';
+  ov.innerHTML = `
+    <div style="max-width:1400px;margin:0 auto;background:var(--black,#111);border:2px solid #444;padding:16px 18px;font-size:12px;color:var(--gray-light,#ccc);">
+      <div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap;">
+        <div>
+          <div style="color:#e0a040;font-size:11px;letter-spacing:2px;">VORSCHAU — NICHTS WIRD GESPEICHERT</div>
+          <div style="font-size:16px;color:var(--white,#fff);margin:4px 0;">${escapeHtml(p.championship.name || p.championship.id)}</div>
+          <div>Punktesystem: <b>${escapeHtml(p.mode_label)}</b>${bestOf}</div>
+          <div style="color:#666;margin-top:2px;">Zahl = neu, (Klammer) = jetzt gespeichert · * = Event läuft noch${p.per_stage ? ' · ⚡ = Power Stage' : ''}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${p.per_stage ? `<button type="button" class="btn-gray" onclick="_csPrevStages=!_csPrevStages;csPrevRender()">${stagesOn ? 'STAGES AUSBLENDEN' : 'STAGES ZEIGEN'}</button>` : ''}
+          <button type="button" class="btn-gray" onclick="csPrevCopyDiscord()">KOPIEREN (DISCORD)</button>
+          <button type="button" class="btn-gray" onclick="csPrevCsv()">CSV</button>
+          <button type="button" class="btn-gray" onclick="$('cs-prev-overlay').remove()">✕ SCHLIESSEN</button>
+        </div>
+      </div>
+      <div id="cs-prev-msg" style="color:#4caf50;min-height:14px;margin:6px 0;"></div>
+      ${p.drivers.length ? `<div style="overflow-x:auto;"><table style="border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;"><thead><tr>${head.join('')}</tr></thead><tbody>${rows}</tbody></table></div>`
+        : '<div style="padding:20px;color:#666;">Noch keine Ergebnisse in dieser Championship.</div>'}
+    </div>`;
+}
+
+function csPrevCopyDiscord() {
+  const p = _csPrev; if (!p) return;
+  const evs = p.events;
+  const nameW = Math.min(16, Math.max(6, ...p.drivers.map(d => d.name.length)));
+  const pad = (v, w, left) => { v = String(v); if (v.length > w) v = v.slice(0, w); return left ? v.padEnd(w) : v.padStart(w); };
+  const hdr = pad('#', 3) + ' ' + pad('Driver', nameW, true) + evs.map(e => pad(_csPrevEvLabel(e), 5)).join('') + pad('Total', 7) + pad('Now', 9);
+  const lines = p.drivers.map(d => pad(d.rank_new, 3) + ' ' + pad(d.name, nameW, true) +
+    evs.map(e => pad(d.events[e.id] ? _csPrevNum(d.events[e.id].new) : '-', 5)).join('') +
+    pad(_csPrevNum(d.total_new), 7) + pad(`${_csPrevNum(d.total_old)}/P${d.rank_old}`, 9));
+  const title = `**Preview — ${p.championship.name || ''}**\nScoring: ${p.mode_label}` +
+    (p.championship.best_of_events ? ` · best ${p.championship.best_of_events} events count` : '') +
+    `\nNot live yet. "Now" = current points/position.` + (evs.some(e => e.status === 1) ? ' * = event still running.' : '');
+  let text = `${title}\n\`\`\`\n${hdr}\n${lines.join('\n')}\n\`\`\``;
+  if (text.length > 2000) {   // Discord-Limit: hinten kürzen
+    const keep = [];
+    for (const l of lines) { if ((title + hdr + keep.join('\n') + l).length > 1900) break; keep.push(l); }
+    text = `${title}\n\`\`\`\n${hdr}\n${keep.join('\n')}\n… (${lines.length - keep.length} more in CSV)\n\`\`\``;
+  }
+  const fail = () => { setText('cs-prev-msg', '⚠ Kopieren nicht erlaubt — Text steht in der Browser-Konsole.'); console.log(text); };
+  if (!navigator.clipboard) return fail();
+  navigator.clipboard.writeText(text)
+    .then(() => setText('cs-prev-msg', '✓ In die Zwischenablage kopiert — in Discord einfügen.'))
+    .catch(fail);
+}
+
+function csPrevCsv() {
+  const p = _csPrev; if (!p) return;
+  const num = n => String(Math.round(n * 100) / 100).replace('.', ',');   // ; + Dezimalkomma für Excel (DE/AT)
+  const q = v => `"${String(v).replace(/"/g, '""')}"`;
+  const head = ['Pos', 'Driver'];
+  p.events.forEach(e => {
+    if (p.per_stage) for (let i = 0; i < e.stages; i++) head.push(`${_csPrevEvLabel(e)} SS${i + 1}${i === e.stages - 1 ? ' (Power)' : ''}`);
+    head.push(`${_csPrevEvLabel(e)} ${e.name || ''}`.trim());
+  });
+  head.push('Total new', 'Total now', 'Pos now');
+  const lines = [head.map(q).join(';')];
+  p.drivers.forEach(d => {
+    const r = [d.rank_new, q(d.name)];
+    p.events.forEach(e => {
+      const x = d.events[e.id];
+      if (p.per_stage) for (let i = 0; i < e.stages; i++) r.push(x && x.stages ? num(x.stages[i] || 0) : '');
+      r.push(x ? num(x.new) : '');
+    });
+    r.push(num(d.total_new), num(d.total_old), d.rank_old);
+    lines.push(r.join(';'));
+  });
+  lines.push('', q(`Preview (not live): ${p.mode_label}`));
+  const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `preview_${(p.championship.name || p.championship.id).replace(/[^A-Za-z0-9]+/g, '_')}_${p.mode}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  setText('cs-prev-msg', '✓ CSV heruntergeladen.');
 }
 
 async function csMcLoad(c) {

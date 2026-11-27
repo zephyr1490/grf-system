@@ -390,7 +390,10 @@ in `index.html` einbauen (Muster: bestehende `.faq-card`-Einträge dort).
   `CUSTOM_SCORING_CLUBS` (14317 ab `2pBfWYxRdRTDb1tCP` → `rally2_event`). Admin → Championship Setup →
   "Punktesystem": Dropdown, "ALS CLUB-STANDARD SETZEN", "PUNKTE NEU BERECHNEN" (`/scoring/recompute`, rechnet
   `event_results` einer Championship nur aus Supabase-Daten neu — nötig nach Moduswechsel, da der Sync fertige
-  Events nicht neu verarbeitet). Endpunkte: `GET /scoring/config`, `POST /scoring/club-default`.
+  Events nicht neu verarbeitet). **"VORSCHAU"** (`POST /scoring/preview {championship_id, mode}`) rechnet
+  dieselbe Logik (`_scoring_compute` in `admin_api.py`) OHNE zu speichern und zeigt neu vs. jetzt
+  (Overlay, Stage-Details, Export "KOPIEREN (DISCORD)" und "CSV" mit `;`/Dezimalkomma für Excel).
+  Endpunkte: `GET /scoring/config`, `POST /scoring/club-default`.
   Plan Group Rally2: aktuelle Championship läuft mit `rally2_event` zu Ende, Club-Standard `rally2_stage` für
   alle künftigen. `CLUB_SCORING_INFO` in `index.html` schaltet weiterhin pro Club die Tabs Standings/Rules frei.
 - **Changelog:** `CHANGELOG`-Array in `index.html` (neueste zuerst), plus **Versions-Badge von Hand**

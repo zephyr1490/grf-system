@@ -56,6 +56,22 @@ def position_points(cfg: dict, pos: int) -> int:
     return table[pos - 1] if pos <= len(table) else table[-1]
 
 
+def stage_points_detail(cfg: dict, stages: list) -> dict:
+    """Wie stage_points(), aber {key: [punkte je Stage]} (Länge = Anzahl Stages)."""
+    out: dict = {}
+    n = len(stages)
+    for idx, entries in enumerate(stages):
+        mult = cfg.get("power_stage_multiplier", 1) if idx == n - 1 else 1
+        timed = sorted(t for _k, t, dnf in entries if t is not None and not dnf)
+        for k, t, dnf in entries:
+            row = out.setdefault(k, [0] * n)
+            if t is None or dnf:
+                continue
+            rank = 1 + sum(1 for t2 in timed if t2 < t)   # gleiche Zeit = gleicher Platz
+            row[idx] = position_points(cfg, rank) * mult
+    return out
+
+
 def stage_points(cfg: dict, stages: list) -> dict:
     """
     stages: Liste in Stage-Reihenfolge (letzte = Power Stage), je Stage eine Liste von
@@ -63,19 +79,7 @@ def stage_points(cfg: dict, stages: list) -> dict:
             ungültige Läufe). Leere Stages zählen für die Position der Power Stage mit.
     → {key: punkte} (Summe über alle Stages, ganze Zahlen)
     """
-    out: dict = {}
-    n = len(stages)
-    for idx, entries in enumerate(stages):
-        mult = cfg.get("power_stage_multiplier", 1) if idx == n - 1 else 1
-        timed = sorted((t, k) for k, t, dnf in entries if t is not None and not dnf)
-        for k, _t, _d in entries:
-            out.setdefault(k, 0)
-        for k, t, dnf in entries:
-            if t is None or dnf:
-                continue
-            rank = 1 + sum(1 for t2, _ in timed if t2 < t)   # gleiche Zeit = gleicher Platz
-            out[k] += position_points(cfg, rank) * mult
-    return out
+    return {k: sum(v) for k, v in stage_points_detail(cfg, stages).items()}
 
 
 def hyp_stage_points(cfg: dict, stages: list, own: list) -> int:

@@ -1674,120 +1674,200 @@ def scoring_club_default():
         return jsonify({"error": str(e)}), 500
 
 
+def _scoring_compute(champ_id: str, mode_override=None) -> dict:
+    """Rechnet base/cr/bonus/total_points aller event_results einer Championship mit ihrem
+    Punktesystem (oder mode_override) neu — nur aus Supabase-Daten, OHNE zu schreiben.
+    Rechenregeln identisch zu grf_sync.sync_event()/_mc_merge_event().
+    → {champ, mode, rows (Upsert-Zeilen), old (id → bisherige Zeile), details, events, stage_counts}"""
+    import grf_sync as gs
+    from scoring_modes import stage_points_detail, hyp_stage_points, position_points
+    ch = sb_get("championships", f"id=eq.{champ_id}&select=*")
+    if not ch:
+        raise LookupError("championship not found")
+    ch = ch[0]
+    if mode_override:
+        mode = None if mode_override == STANDARD_SCORING else mode_override
+    else:
+        db = gs.SupabaseClient(SUPABASE_URL, SUPABASE_SVC_KEY)
+        gs._CLUB_SCORING_DEFAULTS = None          # Club-Standards frisch laden (Prozess läuft dauerhaft)
+        gs._SCORING_SINCE_START.clear()
+        mode = gs.resolve_scoring_mode(db, ch.get("club_id"), champ_id, ch.get("start_date"))
+    cfg = SCORING_MODES.get(mode) if mode else None
+
+    results = sb_get_all("event_results", f"championship_id=eq.{champ_id}&select=*")
+    srows   = sb_get_all("stage_results", f"championship_id=eq.{champ_id}&select=*") if results else []
+    stages  = sb_get_all("stages", f"championship_id=eq.{champ_id}&select=id,event_id,stage_number") if results else []
+    events  = sb_get_all("events", f"championship_id=eq.{champ_id}&select=id,name,location,round_number,status") if results else []
+
+    stage_ids_by_ev: dict = {}
+    for st in sorted(stages, key=lambda x: x.get("stage_number") or 0):
+        stage_ids_by_ev.setdefault(st["event_id"], []).append(st["id"])
+    srows_by_stage: dict = {}
+    for r in srows:
+        srows_by_stage.setdefault(r.get("stage_id"), []).append(r)
+
+    def key(r):
+        return (r.get("driver_name"), r.get("src_championship_id"))
+
+    out, details = [], {}
+    by_ev: dict = {}
+    for r in results:
+        by_ev.setdefault(r["event_id"], []).append(r)
+    for ev_id, ev_rows in by_ev.items():
+        sids = stage_ids_by_ev.get(ev_id, [])
+        # zählende Stage-Einträge (stage_position > 0; Multiclass-ungültige stehen mit 0 drin)
+        counting = [[(key(r), r.get("time_ms"), bool(r.get("is_dnf")))
+                     for r in srows_by_stage.get(sid, []) if (r.get("stage_position") or 0) > 0]
+                    for sid in sids]
+        wins: dict = {}
+        for ents in counting:
+            timed = [e for e in ents if e[1] is not None and not e[2]]
+            if timed:
+                best = min(t for _k, t, _d in timed)
+                for k, t, _d in timed:
+                    if t == best:
+                        wins[k] = wins.get(k, 0) + 1
+                        break
+        detail = stage_points_detail(cfg, counting) if (cfg and cfg.get("per_stage")) else None
+        pts = {k: sum(v) for k, v in detail.items()} if detail is not None else None
+        bonus_per_win = cfg["stage_bonus_points"] if cfg else 0
+        for r in ev_rows:
+            cr = float(r.get("cr_multiplier") or 1.0)
+            row = {"id": r["id"], "event_id": r["event_id"], "championship_id": champ_id,
+                   "driver_name": r["driver_name"]}
+            if r.get("is_invalid"):
+                if "hyp_points" in r:
+                    if pts is not None:
+                        own = []
+                        for sid in sids:
+                            m = [x for x in srows_by_stage.get(sid, [])
+                                 if key(x) == key(r) and (x.get("stage_position") or 0) == 0]
+                            own.append((m[0].get("time_ms"), bool(m[0].get("is_dnf"))) if m else None)
+                        hyp = hyp_stage_points(cfg, counting, own)
+                    elif cfg:
+                        hyp = position_points(cfg, r["hyp_position"]) if r.get("hyp_position") else cfg["dnf_points"]
+                    else:
+                        hyp = gs.get_base_points(r.get("hyp_position") or 0, not r.get("hyp_position"))
+                    row.update({"base_points": 0, "cr_points": 0, "bonus_points": 0, "total_points": 0,
+                                "hyp_points": round(hyp * cr, 2)})
+                    out.append(row)
+                continue
+            dnf = bool(r.get("is_dnf"))
+            pos = r.get("position") or 0
+            if pts is not None:
+                base = pts.get(key(r), 0)
+                details[r["id"]] = [round(p * cr, 2) for p in detail.get(key(r), [0] * len(sids))]
+            elif cfg:
+                base = cfg["dnf_points"] if (dnf or pos <= 0) else position_points(cfg, pos)
+            else:
+                base = gs.get_base_points(pos, dnf)
+            crpts = round(base * cr, 2)
+            bonus = wins.get(key(r), 0) * bonus_per_win
+            row.update({"base_points": base, "cr_points": crpts, "bonus_points": bonus,
+                        "total_points": round(crpts + bonus, 2)})
+            if "hyp_points" in r:
+                row["hyp_points"] = r.get("hyp_points")
+            out.append(row)
+    return {"champ": ch, "mode": mode, "rows": out, "old": {r["id"]: r for r in results},
+            "details": details, "events": events,
+            "stage_counts": {e: len(v) for e, v in stage_ids_by_ev.items()}}
+
+
 @app.route("/scoring/recompute", methods=["POST"])
 @auth
 def scoring_recompute():
-    """Body: {championship_id} — rechnet base/cr/bonus/total_points aller event_results dieser
-    Championship mit ihrem aktuellen Punktesystem neu, nur aus Supabase-Daten (kein RaceNet).
-    Nötig nach einem Moduswechsel, weil der Sync fertige Events nicht erneut verarbeitet.
-    Rechenregeln identisch zu grf_sync.sync_event()/_mc_merge_event()."""
+    """Body: {championship_id} — schreibt die mit dem aktuellen Punktesystem neu berechneten Punkte
+    in event_results (LIVE). Nötig nach einem Moduswechsel, weil der Sync fertige Events nicht
+    erneut verarbeitet."""
     import grf_sync as gs
-    from scoring_modes import stage_points, hyp_stage_points, position_points
     body = request.json or {}
     champ_id = body.get("championship_id")
     if not valid_id(champ_id):
         return jsonify({"error": "invalid championship_id"}), 400
     try:
-        ch = sb_get("championships", f"id=eq.{champ_id}&select=id,club_id,start_date,multiclass_partners")
-        if not ch:
-            return jsonify({"error": "championship not found"}), 404
-        ch = ch[0]
-        db = gs.SupabaseClient(SUPABASE_URL, SUPABASE_SVC_KEY)
-        gs._CLUB_SCORING_DEFAULTS = None          # Club-Standards frisch laden (Prozess läuft dauerhaft)
-        gs._SCORING_SINCE_START.clear()
-        mode = gs.resolve_scoring_mode(db, ch.get("club_id"), champ_id, ch.get("start_date"))
-        cfg = SCORING_MODES.get(mode) if mode else None
-
-        results = sb_get_all("event_results", f"championship_id=eq.{champ_id}&select=*")
-        if not results:
-            return jsonify({"ok": True, "mode": mode or STANDARD_SCORING, "updated": 0})
-        srows = sb_get_all("stage_results", f"championship_id=eq.{champ_id}&select=*")
-        stages = sb_get_all("stages", f"championship_id=eq.{champ_id}&select=id,event_id,stage_number")
-
-        stage_ids_by_ev: dict = {}
-        for st in sorted(stages, key=lambda x: x.get("stage_number") or 0):
-            stage_ids_by_ev.setdefault(st["event_id"], []).append(st["id"])
-        srows_by_stage: dict = {}
-        for r in srows:
-            srows_by_stage.setdefault(r.get("stage_id"), []).append(r)
-
-        def key(r):
-            return (r.get("driver_name"), r.get("src_championship_id"))
-
-        out = []
-        by_ev: dict = {}
-        for r in results:
-            by_ev.setdefault(r["event_id"], []).append(r)
-        for ev_id, ev_rows in by_ev.items():
-            sids = stage_ids_by_ev.get(ev_id, [])
-            # zählende Stage-Einträge (stage_position > 0; Multiclass-ungültige stehen mit 0 drin)
-            counting = [[(key(r), r.get("time_ms"), bool(r.get("is_dnf")))
-                         for r in srows_by_stage.get(sid, []) if (r.get("stage_position") or 0) > 0]
-                        for sid in sids]
-            wins: dict = {}
-            for ents in counting:
-                timed = [e for e in ents if e[1] is not None and not e[2]]
-                if timed:
-                    best = min(t for _k, t, _d in timed)
-                    for k, t, _d in timed:
-                        if t == best:
-                            wins[k] = wins.get(k, 0) + 1
-                            break
-            pts = stage_points(cfg, counting) if (cfg and cfg.get("per_stage")) else None
-            bonus_per_win = cfg["stage_bonus_points"] if cfg else 0
-            for r in ev_rows:
-                cr = float(r.get("cr_multiplier") or 1.0)
-                row = {"id": r["id"], "event_id": r["event_id"], "championship_id": champ_id,
-                       "driver_name": r["driver_name"]}
-                if r.get("is_invalid"):
-                    if "hyp_points" in r:
-                        if pts is not None:
-                            own = []
-                            for sid in sids:
-                                m = [x for x in srows_by_stage.get(sid, [])
-                                     if key(x) == key(r) and (x.get("stage_position") or 0) == 0]
-                                own.append((m[0].get("time_ms"), bool(m[0].get("is_dnf"))) if m else None)
-                            hyp = hyp_stage_points(cfg, counting, own)
-                        elif cfg:
-                            hyp = position_points(cfg, r["hyp_position"]) if r.get("hyp_position") else cfg["dnf_points"]
-                        else:
-                            hyp = gs.get_base_points(r.get("hyp_position") or 0, not r.get("hyp_position"))
-                        row.update({"base_points": 0, "cr_points": 0, "bonus_points": 0, "total_points": 0,
-                                    "hyp_points": round(hyp * cr, 2)})
-                        out.append(row)
-                    continue
-                dnf = bool(r.get("is_dnf"))
-                pos = r.get("position") or 0
-                if pts is not None:
-                    base = pts.get(key(r), 0)
-                elif cfg:
-                    base = cfg["dnf_points"] if (dnf or pos <= 0) else position_points(cfg, pos)
-                else:
-                    base = gs.get_base_points(pos, dnf)
-                crpts = round(base * cr, 2)
-                bonus = wins.get(key(r), 0) * bonus_per_win
-                row.update({"base_points": base, "cr_points": crpts, "bonus_points": bonus,
-                            "total_points": round(crpts + bonus, 2)})
-                if "hyp_points" in r:
-                    row["hyp_points"] = r.get("hyp_points")
-                out.append(row)
-
+        res = _scoring_compute(champ_id)
+    except LookupError as e:
+        return jsonify({"error": str(e)}), 404
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    try:
+        out = res["rows"]
+        if not out:
+            return jsonify({"ok": True, "mode": res["mode"] or STANDARD_SCORING, "updated": 0})
         # PostgREST-Bulk verlangt identische Schlüssel in allen Zeilen
         keys = set().union(*(o.keys() for o in out))
         for o in out:
             for k in keys:
                 o.setdefault(k, None)
         sb_upsert_all("event_results", out, on_conflict="id", chunk_size=200)
-
+        ch = res["champ"]
         if isinstance(ch.get("multiclass_partners"), list) and ch["multiclass_partners"]:
             try:
-                gs._mc_rebuild_standings(db, champ_id)
+                gs._mc_rebuild_standings(gs.SupabaseClient(SUPABASE_URL, SUPABASE_SVC_KEY), champ_id)
             except Exception as ex:
                 print(f"[scoring_recompute] Multiclass-Standings nicht neu gebaut: {ex}")
-        return jsonify({"ok": True, "mode": mode or STANDARD_SCORING, "updated": len(out),
-                        "events": len(by_ev)})
+        return jsonify({"ok": True, "mode": res["mode"] or STANDARD_SCORING, "updated": len(out),
+                        "events": len({o["event_id"] for o in out})})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@app.route("/scoring/preview", methods=["POST"])
+@auth
+def scoring_preview():
+    """Body: {championship_id, mode} — Vorschau OHNE Speichern: Punkte je Fahrer und Event mit dem
+    angegebenen Modus (neu) gegen die gespeicherten Punkte (jetzt), plus Stage-Punkte bei per_stage.
+    Best-of der Championship wird auf beide Summen angewendet."""
+    body = request.json or {}
+    champ_id = body.get("championship_id")
+    mode = body.get("mode") or None
+    if not valid_id(champ_id):
+        return jsonify({"error": "invalid championship_id"}), 400
+    if mode is not None and not valid_scoring_mode(mode):
+        return jsonify({"error": "invalid mode"}), 400
+    try:
+        res = _scoring_compute(champ_id, mode_override=mode)
+    except LookupError as e:
+        return jsonify({"error": str(e)}), 404
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    ch = res["champ"]
+    evs = sorted(res["events"], key=lambda e: e.get("round_number") or 0)
+    drivers: dict = {}
+    for row in res["rows"]:
+        old = res["old"].get(row["id"]) or {}
+        if old.get("is_invalid"):
+            continue
+        d = drivers.setdefault(row["driver_name"], {"name": row["driver_name"], "events": {}})
+        e = d["events"].setdefault(row["event_id"], {"new": 0, "old": 0, "stages": None, "dnf": False})
+        e["new"] = round(e["new"] + (row.get("total_points") or 0), 2)
+        e["old"] = round(e["old"] + float(old.get("total_points") or 0), 2)
+        e["dnf"] = e["dnf"] or bool(old.get("is_dnf"))
+        if row["id"] in res["details"]:
+            st = res["details"][row["id"]]
+            e["stages"] = st if e["stages"] is None else [a + b for a, b in zip(e["stages"], st)]
+    best_of = ch.get("best_of_events") or None
+
+    def total(vals):
+        vals = sorted(vals, reverse=True)
+        return round(sum(vals[:best_of] if best_of else vals), 2)
+    for d in drivers.values():
+        d["total_new"] = total([e["new"] for e in d["events"].values()])
+        d["total_old"] = total([e["old"] for e in d["events"].values()])
+    for fld, rk in (("total_old", "rank_old"), ("total_new", "rank_new")):
+        for i, d in enumerate(sorted(drivers.values(), key=lambda d: -d[fld]), start=1):
+            d[rk] = i
+    cfg = SCORING_MODES.get(res["mode"]) if res["mode"] else None
+    return jsonify({
+        "championship": {"id": ch["id"], "name": ch.get("name"), "club_id": ch.get("club_id"),
+                         "best_of_events": best_of, "scoring_mode": ch.get("scoring_mode")},
+        "mode": res["mode"] or STANDARD_SCORING,
+        "mode_label": cfg["label"] if cfg else "GRF standard",
+        "per_stage": bool(cfg and cfg.get("per_stage")),
+        "events": [{"id": e["id"], "round": e.get("round_number"), "name": e.get("location") or e.get("name"),
+                    "status": e.get("status"), "stages": res["stage_counts"].get(e["id"], 0)} for e in evs],
+        "drivers": sorted(drivers.values(), key=lambda d: d["rank_new"]),
+    })
 # <<< SCORING-MODES END
 
 
