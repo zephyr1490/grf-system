@@ -1675,7 +1675,7 @@ textarea.inp-std { resize:vertical; }
       <div class="sub-tab active" data-tab="results" onclick="showTeamedSubTab('results',this)">Live Results</div>
       <div class="sub-tab" data-tab="standings" onclick="showTeamedSubTab('standings',this)">Championship Standings</div>
       <div class="sub-tab" data-tab="carratings" onclick="showTeamedSubTab('carratings',this)">Car Ratings</div>
-      <div class="sub-tab" data-tab="challenges" onclick="showTeamedSubTab('challenges',this)">Bonus Rules</div>
+      <div class="sub-tab" data-tab="challenges" onclick="showTeamedSubTab('challenges',this)">Rules</div>
       <div class="sub-tab" data-tab="stats" onclick="showTeamedSubTab('stats',this)">Stats</div>
       <div class="sub-tab" data-tab="guide" onclick="showTeamedSubTab('guide',this)">How It Works</div>
     </div>
@@ -1784,10 +1784,12 @@ textarea.inp-std { resize:vertical; }
       </div>
     </div>
 
-    <!-- TAB: BONUS RULES -->
+    <!-- TAB: RULES (Spielregeln der Championship + Bonus-Challenges) -->
     <div class="themed-tab" id="tab-teamed-challenges">
       <div class="challenge-box" id="teamed-challenges-box">
-        <div class="col-hdr" style="margin-bottom:10px;" id="teamed-challenges-hdr">ACTIVE CHALLENGES — LOADING…</div>
+        <div class="col-hdr" style="margin-bottom:10px;" id="teamed-rules-hdr">RULES — LOADING…</div>
+        <div id="teamed-rules-list"></div>
+        <div class="col-hdr" style="margin:18px 0 10px;" id="teamed-challenges-hdr">BONUS CHALLENGES</div>
         <div id="teamed-challenges-list"></div>
       </div>
     </div>
@@ -7712,9 +7714,32 @@ async function loadTeamedCarRatings() {
   }
 }
 
-/** Bonus Rules (Challenges) für aktive Teamed-Championship laden. Nutzt
+/** Rules-Tab (Spielregeln + Bonus-Challenges) für aktive Teamed-Championship laden. Nutzt
  *  dieselbe CHALLENGE_INFO-Beschreibungstabelle wie Themed (siehe oben,
  *  vor loadChallenges()). */
+/** Grundregeln der Teamed-Championship fuer den Rules-Tab. Zahlen kommen live aus der Championship
+ *  (best_of_events, Anzahl Events); die Punktetabelle/DNF-Regel entspricht POINTS_TABLE/DNF_POINTS in grf_sync.py. */
+function _teamedRulesHtml(bestOf, evCount) {
+  const items = [];
+  items.push({ name: 'Team score',
+    desc: 'A team\u2019s score is the sum of the points of all its members. Every driver counts for their team.' });
+  items.push({ name: 'Event points',
+    desc: 'Your finishing position gives ranking points: 50 \u2013 44 \u2013 40 \u2013 38 \u2013 36 \u2013 34 \u2013 32 \u2013 30 \u2013 28 \u2013 26 \u2013 25 \u2013 24 \u2013 23 \u2013 22 \u2013 21 \u2013 20 \u2013 19 \u2013 18 \u2013 17 \u2013 16 \u2013 15 \u2013 14 \u2013 13 \u2013 12 \u2013 11 \u2013 10 \u2013 9 \u2013 8 \u2013 7 \u2013 6 (30th and following receive 6). The points are multiplied by the Car Rating (CR) of your car \u2014 see the Car Ratings tab \u2014 and rounded mathematically (x.50 \u2192 x+1, x.49 \u2192 x).' });
+  items.push({ name: 'DNF',
+    desc: 'If you can\u2019t finish the last stage of an event, for whatever reason, the event counts as DNF \u2014 worth 2 ranking points (\u00D7 CR).' });
+  if (bestOf) {
+    items.push({ name: `Best ${bestOf}${evCount ? ' of ' + evCount : ''} events count`,
+      desc: `Only your best ${bestOf} event results count \u2014 your weakest result is dropped. This applies to each driver separately, before the team total is calculated.` });
+  }
+  items.push({ name: 'Taking part',
+    desc: 'For fairness to your team mates it is expected that you take part in all events \u2014 at most one event may be skipped.' });
+  return items.map(i => `
+    <div class="challenge-item">
+      <div class="ch-name">${escapeHtml(i.name)}</div>
+      <div class="ch-desc">${escapeHtml(i.desc)}</div>
+    </div>`).join('');
+}
+
 async function loadTeamedChallenges() {
   const hdr  = $('teamed-challenges-hdr');
   const list = $('teamed-challenges-list');
@@ -7727,9 +7752,13 @@ async function loadTeamedChallenges() {
     const byType = {};
     rules.forEach(r => { byType[r.rule_type] = r; });
 
-    const champs    = await sb('championships', `select=name&id=eq.${_teamedChampId}&limit=1`);
+    const champs    = await sb('championships', `select=name,best_of_events&id=eq.${_teamedChampId}&limit=1`);
     const champName = champs[0]?.name || 'CHAMPIONSHIP';
-    setText('teamed-challenges-hdr', `${champName} — ACTIVE CHALLENGES`);
+    setText('teamed-rules-hdr', `${champName} — RULES`);
+    setText('teamed-challenges-hdr', 'BONUS CHALLENGES');
+    let evCount = null;
+    try { evCount = (await sb('events', `select=id&championship_id=eq.${_teamedChampId}`)).length || null; } catch (e) { /* Anzahl ist nur Zusatzinfo */ }
+    setHTML('teamed-rules-list', _teamedRulesHtml(champs[0]?.best_of_events || null, evCount));
 
     const items = [];
 
