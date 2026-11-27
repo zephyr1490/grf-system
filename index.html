@@ -3615,14 +3615,17 @@ async function getMulticlassLabelMap(clubRows) {
   try {
     const names = new Map(clubRows.map(r => [String(r.club_id), r.name]));
     const cutoff = new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
-    const mains = (await sb('championships', 'select=club_id,start_date,end_date,multiclass_partners&multiclass_partners=neq.%7B%7D&order=start_date.desc'))
-      .filter(c => Array.isArray(c.multiclass_partners) && c.multiclass_partners.length
-                   && (!c.end_date || c.end_date >= cutoff));
-    const seen = new Set();
-    for (const c of mains) {
+    // Pro Club zaehlt nur die NEUESTE Championship (auch ohne Partner). Vorher wurde nach Partnern gefiltert,
+    // dadurch hat eine fruehere Multiclass-Championship die neue Single-Club-Championship ueberdeckt.
+    const all = await sbAll('championships', 'select=club_id,start_date,end_date,multiclass_partners&order=start_date.desc.nullslast');
+    const newest = new Map();
+    for (const c of all) {
       const cid = String(c.club_id);
-      if (seen.has(cid)) continue;
-      seen.add(cid);
+      if (!newest.has(cid)) newest.set(cid, c);
+    }
+    for (const [cid, c] of newest) {
+      if (!(Array.isArray(c.multiclass_partners) && c.multiclass_partners.length)) continue;
+      if (c.end_date && c.end_date < cutoff) continue;
       const pn = await getPartnerClubNames(c.multiclass_partners, names);
       if (pn.length) out.set(cid, mcJoinNames(names.get(cid) || `Club ${cid}`, pn));
     }
