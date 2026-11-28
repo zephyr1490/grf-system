@@ -9735,6 +9735,8 @@ async function csScoringPreview() {
 
 function _csPrevNum(n) { return Number.isInteger(n) ? String(n) : (Math.round(n * 100) / 100).toString(); }
 function _csPrevEvLabel(e) { return `R${e.round ?? '?'}${e.status === 1 ? '*' : ''}`; }
+// Nur Events, in denen schon jemand Ergebnisse hat (künftige Runden blähen sonst alles auf)
+function _csPrevEvents(p) { return p.events.filter(e => p.drivers.some(d => d.events[e.id])); }
 
 function csPrevRender() {
   const p = _csPrev; if (!p) return;
@@ -9746,7 +9748,7 @@ function csPrevRender() {
     ov.onclick = ev => { if (ev.target === ov) ov.remove(); };
     document.body.appendChild(ov);
   }
-  const evs = p.events;
+  const evs = _csPrevEvents(p);
   const stagesOn = _csPrevStages && p.per_stage;
   const th = 'style="padding:4px 8px;border-bottom:1px solid #333;color:#aaa;text-align:right;white-space:nowrap;"';
   const td = 'style="padding:3px 8px;border-bottom:1px solid #1d1d1d;text-align:right;white-space:nowrap;"';
@@ -9785,7 +9787,7 @@ function csPrevRender() {
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           ${p.per_stage ? `<button type="button" class="btn-gray" onclick="_csPrevStages=!_csPrevStages;csPrevRender()">${stagesOn ? 'STAGES AUSBLENDEN' : 'STAGES ZEIGEN'}</button>` : ''}
           <button type="button" class="btn-gray" onclick="csPrevCopyDiscord()">KOPIEREN (DISCORD)</button>
-          <button type="button" class="btn-gray" onclick="csPrevCsv()">CSV</button>
+          <button type="button" class="btn-gray" onclick="csPrevXlsx()">EXCEL</button>
           <button type="button" class="btn-gray" onclick="$('cs-prev-overlay').remove()">✕ SCHLIESSEN</button>
         </div>
       </div>
@@ -9797,7 +9799,7 @@ function csPrevRender() {
 
 function csPrevCopyDiscord() {
   const p = _csPrev; if (!p) return;
-  const evs = p.events;
+  const evs = _csPrevEvents(p);
   const nameW = Math.min(16, Math.max(6, ...p.drivers.map(d => d.name.length)));
   const pad = (v, w, left) => { v = String(v); if (v.length > w) v = v.slice(0, w); return left ? v.padEnd(w) : v.padStart(w); };
   const hdr = pad('#', 3) + ' ' + pad('Driver', nameW, true) + evs.map(e => pad(_csPrevEvLabel(e), 5)).join('') + pad('Total', 7) + pad('Now', 9);
@@ -9820,35 +9822,191 @@ function csPrevCopyDiscord() {
     .catch(fail);
 }
 
-function csPrevCsv() {
-  const p = _csPrev; if (!p) return;
-  const num = n => String(Math.round(n * 100) / 100).replace('.', ',');   // ; + Dezimalkomma für Excel (DE/AT)
-  const q = v => `"${String(v).replace(/"/g, '""')}"`;
-  const head = ['Pos', 'Driver'];
-  p.events.forEach(e => {
-    if (p.per_stage) for (let i = 0; i < e.stages; i++) head.push(`${_csPrevEvLabel(e)} SS${i + 1}${i === e.stages - 1 ? ' (Power)' : ''}`);
-    head.push(`${_csPrevEvLabel(e)} ${e.name || ''}`.trim());
+// Excel-Export der Vorschau (.xlsx mit Farben, Umbrüchen, festen Spaltenbreiten). ExcelJS wird
+// nur beim Klick nachgeladen (CDN, gepinnte Version). Blatt 1 "Comparison": je Event NEW/NOW,
+// Summen, Platz jetzt, Δ. Blatt 2 "Stage points" (nur Pro-Stage-Modus): Punkte je Stage.
+const EXCELJS_URL = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
+function _loadExcelJS() {
+  if (window.ExcelJS) return Promise.resolve(window.ExcelJS);
+  return new Promise((res, rej) => {
+    const sc = document.createElement('script');
+    sc.src = EXCELJS_URL;
+    sc.onload = () => window.ExcelJS ? res(window.ExcelJS) : rej(new Error('ExcelJS nicht geladen'));
+    sc.onerror = () => rej(new Error('ExcelJS konnte nicht geladen werden (Netz/Adblocker?)'));
+    document.head.appendChild(sc);
   });
-  head.push('Total new', 'Total now', 'Pos now');
-  const lines = [head.map(q).join(';')];
-  p.drivers.forEach(d => {
-    const r = [d.rank_new, q(d.name)];
-    p.events.forEach(e => {
+}
+
+function csPrevBuildWorkbook(ExcelJS, p) {
+  const C = {   // Farben (ARGB)
+    title: 'FF1F3A2B', titleFont: 'FFFFFFFF', sub: 'FF666666',
+    newHdr: 'FF2E7D32', newFill: 'FFE8F5E9', nowHdr: 'FF757575', nowFill: 'FFF2F2F2',
+    zebra: 'FFFAFAFA', border: 'FFD0D0D0', evBorder: 'FF555555',
+    up: 'FF2E7D32', down: 'FFC62828', dnf: 'FFC62828', zero: 'FFB0B0B0',
+    gold: 'FFFFE082', silver: 'FFE0E0E0', bronze: 'FFFFCC99',
+    power: 'FFFCE4D6', powerHdr: 'FFE65100', win: 'FFFFF59D', sum: 'FFC8E6C9',
+  };
+  const fill = argb => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } });
+  const thin = { style: 'thin', color: { argb: C.border } };
+  const evLeft = { style: 'medium', color: { argb: C.evBorder } };
+  const evs = _csPrevEvents(p);
+  const champName = p.championship.name || p.championship.id;
+  const running = evs.some(e => e.status === 1);
+  const evTitle = e => `${_csPrevEvLabel(e)}\n${e.name || ''}`;
+  const podium = r => r === 1 ? C.gold : r === 2 ? C.silver : r === 3 ? C.bronze : null;
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'GRF';
+
+  function titleRows(ws, lastCol, note) {
+    ws.mergeCells(1, 1, 1, lastCol);
+    const t = ws.getCell(1, 1);
+    t.value = `PREVIEW — ${champName}  ·  ${p.mode_label}`;
+    t.font = { bold: true, size: 13, color: { argb: C.titleFont } };
+    t.fill = fill(C.title);
+    t.alignment = { vertical: 'middle', indent: 1 };
+    ws.getRow(1).height = 24;
+    ws.mergeCells(2, 1, 2, lastCol);
+    const n = ws.getCell(2, 1);
+    n.value = note;
+    n.font = { italic: true, size: 9, color: { argb: C.sub } };
+    n.alignment = { indent: 1 };
+  }
+  function hdr(cell, text, bg, fg = 'FFFFFFFF') {
+    cell.value = text;
+    cell.font = { bold: true, size: 9, color: { argb: fg } };
+    cell.fill = fill(bg);
+    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    cell.border = { top: thin, bottom: thin, left: thin, right: thin };
+  }
+
+  // ── Blatt 1: Vergleich ────────────────────────────────────────────────
+  const pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 };
+  const ws = wb.addWorksheet('Comparison', { views: [{ state: 'frozen', xSplit: 3, ySplit: 5 }], pageSetup });
+  const lastCol = 3 + evs.length * 2 + 3;
+  titleRows(ws, lastCol, 'Not live yet.  NEW = new scoring  ·  NOW = points as currently saved  ·  Δ = places gained/lost'
+    + (p.championship.best_of_events ? `  ·  best ${p.championship.best_of_events} events count` : '')
+    + (running ? '  ·  * = event still running' : '') + '  ·  red = DNF');
+  ws.getColumn(1).width = 6; ws.getColumn(2).width = 6; ws.getColumn(3).width = 20;
+  hdr(ws.getCell(4, 1), 'Pos', C.title); hdr(ws.getCell(4, 2), 'Δ', C.title); hdr(ws.getCell(4, 3), 'Driver', C.title);
+  ws.mergeCells(4, 1, 5, 1); ws.mergeCells(4, 2, 5, 2); ws.mergeCells(4, 3, 5, 3);
+  evs.forEach((e, i) => {
+    const c = 4 + i * 2;
+    ws.mergeCells(4, c, 4, c + 1);
+    hdr(ws.getCell(4, c), evTitle(e), C.title);
+    hdr(ws.getCell(5, c), 'NEW', C.newHdr); hdr(ws.getCell(5, c + 1), 'NOW', C.nowHdr);
+    ws.getColumn(c).width = 8; ws.getColumn(c + 1).width = 8;
+  });
+  const tc = 4 + evs.length * 2;
+  ws.mergeCells(4, tc, 4, tc + 1);
+  hdr(ws.getCell(4, tc), 'TOTAL', C.title);
+  hdr(ws.getCell(5, tc), 'NEW', C.newHdr); hdr(ws.getCell(5, tc + 1), 'NOW', C.nowHdr);
+  hdr(ws.getCell(4, tc + 2), 'Pos\nnow', C.title); ws.mergeCells(4, tc + 2, 5, tc + 2);
+  ws.getColumn(tc).width = 9; ws.getColumn(tc + 1).width = 9; ws.getColumn(tc + 2).width = 7;
+  ws.getRow(4).height = 44; ws.getRow(5).height = 16;
+
+  p.drivers.forEach((d, i) => {
+    const r = ws.getRow(6 + i);
+    const zebra = i % 2 ? C.zebra : null;
+    const delta = d.rank_old - d.rank_new;
+    const set = (col, val, font = {}, bg = zebra, align = 'center') => {
+      const c = r.getCell(col);
+      c.value = val;
+      c.font = { size: 10, ...font };
+      if (bg) c.fill = fill(bg);
+      c.alignment = { horizontal: align, vertical: 'middle' };
+      c.border = { bottom: thin, left: thin, right: thin };
+      return c;
+    };
+    set(1, d.rank_new, { bold: true }, podium(d.rank_new) || zebra);
+    set(2, delta > 0 ? `▲${delta}` : delta < 0 ? `▼${-delta}` : '–',
+        { bold: delta !== 0, color: { argb: delta > 0 ? C.up : delta < 0 ? C.down : C.zero } });
+    set(3, d.name, { bold: d.rank_new <= 3 }, zebra, 'left');
+    evs.forEach((e, k) => {
       const x = d.events[e.id];
-      if (p.per_stage) for (let i = 0; i < e.stages; i++) r.push(x && x.stages ? num(x.stages[i] || 0) : '');
-      r.push(x ? num(x.new) : '');
+      const c = 4 + k * 2;
+      const cn = set(c, x ? x.new : null, { bold: true, color: { argb: x && x.dnf ? C.dnf : 'FF000000' } }, C.newFill);
+      set(c + 1, x ? x.old : null, { color: { argb: x && x.dnf ? C.dnf : C.nowHdr } }, zebra || 'FFFFFFFF');
+      cn.border = { ...cn.border, left: evLeft };
     });
-    r.push(num(d.total_new), num(d.total_old), d.rank_old);
-    lines.push(r.join(';'));
+    const t1 = set(tc, d.total_new, { bold: true, size: 11 }, C.sum);
+    t1.border = { ...t1.border, left: evLeft };
+    set(tc + 1, d.total_old, { color: { argb: C.nowHdr } });
+    set(tc + 2, d.rank_old, { color: { argb: C.nowHdr } }, podium(d.rank_old) ? podium(d.rank_old) : zebra);
+    r.height = 16;
   });
-  lines.push('', q(`Preview (not live): ${p.mode_label}`));
-  const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `preview_${(p.championship.name || p.championship.id).replace(/[^A-Za-z0-9]+/g, '_')}_${p.mode}.csv`;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  setText('cs-prev-msg', '✓ CSV heruntergeladen.');
+
+  // ── Blatt 2: Stage-Punkte ─────────────────────────────────────────────
+  if (p.per_stage) {
+    const sw = wb.addWorksheet('Stage points', { views: [{ state: 'frozen', xSplit: 2, ySplit: 5 }], pageSetup });
+    const m = SCORING_MODES[p.mode] || {};
+    const winPts = (m.positionPoints || [])[0], powerMult = m.powerStageMultiplier || 1;
+    let col = 3; const evCols = [];
+    evs.forEach(e => { evCols.push({ e, start: col }); col += e.stages + 1; });
+    const last = col;
+    titleRows(sw, last, 'Points per stage (new scoring).  Orange = power stage ×2  ·  yellow = stage win  ·  Σ = event points  ·  red = DNF');
+    sw.getColumn(1).width = 6; sw.getColumn(2).width = 20;
+    hdr(sw.getCell(4, 1), 'Pos', C.title); hdr(sw.getCell(4, 2), 'Driver', C.title);
+    sw.mergeCells(4, 1, 5, 1); sw.mergeCells(4, 2, 5, 2);
+    evCols.forEach(({ e, start }) => {
+      sw.mergeCells(4, start, 4, start + e.stages);
+      hdr(sw.getCell(4, start), evTitle(e).replace('\n', '  '), C.title);
+      for (let s = 0; s < e.stages; s++) {
+        const pw = s === e.stages - 1;
+        hdr(sw.getCell(5, start + s), pw ? `SS${s + 1}\n⚡` : `SS${s + 1}`, pw ? C.powerHdr : C.nowHdr);
+        sw.getColumn(start + s).width = 5.5;
+      }
+      hdr(sw.getCell(5, start + e.stages), 'Σ', C.newHdr);
+      sw.getColumn(start + e.stages).width = 7;
+    });
+    hdr(sw.getCell(4, last), 'TOTAL\nNEW', C.newHdr); sw.mergeCells(4, last, 5, last); sw.getColumn(last).width = 9;
+    sw.getRow(4).height = 30; sw.getRow(5).height = 28;
+    p.drivers.forEach((d, i) => {
+      const r = sw.getRow(6 + i);
+      const zebra = i % 2 ? C.zebra : null;
+      const set = (col, val, font = {}, bg = zebra, align = 'center') => {
+        const c = r.getCell(col);
+        c.value = val; c.font = { size: 10, ...font };
+        if (bg) c.fill = fill(bg);
+        c.alignment = { horizontal: align, vertical: 'middle' };
+        c.border = { bottom: thin, left: thin, right: thin };
+        return c;
+      };
+      set(1, d.rank_new, { bold: true }, podium(d.rank_new) || zebra);
+      set(2, d.name, { bold: d.rank_new <= 3 }, zebra, 'left');
+      evCols.forEach(({ e, start }) => {
+        const x = d.events[e.id];
+        for (let s = 0; s < e.stages; s++) {
+          const v = x && x.stages ? (x.stages[s] || 0) : null;
+          const pw = s === e.stages - 1;
+          const win = v != null && v > 0 && v === winPts * (pw ? powerMult : 1);
+          const c = set(start + s, v, { color: { argb: v === 0 ? C.zero : 'FF000000' }, bold: win },
+                        win ? C.win : (pw ? C.power : zebra));
+          if (s === 0) c.border = { ...c.border, left: evLeft };
+        }
+        set(start + e.stages, x ? x.new : null, { bold: true, color: { argb: x && x.dnf ? C.dnf : 'FF000000' } }, C.sum);
+      });
+      const t = set(last, d.total_new, { bold: true, size: 11 }, C.sum);
+      t.border = { ...t.border, left: evLeft };
+    });
+  }
+  return wb;
+}
+
+async function csPrevXlsx() {
+  const p = _csPrev; if (!p) return;
+  setText('cs-prev-msg', '⏳ Excel wird erstellt…');
+  try {
+    const ExcelJS = await _loadExcelJS();
+    const buf = await csPrevBuildWorkbook(ExcelJS, p).xlsx.writeBuffer();
+    const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `preview_${(p.championship.name || p.championship.id).replace(/[^A-Za-z0-9]+/g, '_')}_${p.mode}.xlsx`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    setText('cs-prev-msg', '✓ Excel heruntergeladen (öffnet auch in Google Sheets).');
+  } catch (e) { setText('cs-prev-msg', `❌ ${e.message}`); }
 }
 
 async function csMcLoad(c) {

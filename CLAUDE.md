@@ -392,7 +392,9 @@ in `index.html` einbauen (Muster: bestehende `.faq-card`-Einträge dort).
   `event_results` einer Championship nur aus Supabase-Daten neu — nötig nach Moduswechsel, da der Sync fertige
   Events nicht neu verarbeitet). **"VORSCHAU"** (`POST /scoring/preview {championship_id, mode}`) rechnet
   dieselbe Logik (`_scoring_compute` in `admin_api.py`) OHNE zu speichern und zeigt neu vs. jetzt
-  (Overlay, Stage-Details, Export "KOPIEREN (DISCORD)" und "CSV" mit `;`/Dezimalkomma für Excel).
+  (Overlay, Stage-Details, Export "KOPIEREN (DISCORD)" und "EXCEL"). Excel-Export (`csPrevBuildWorkbook`)
+  lädt ExcelJS 4.4.0 erst beim Klick vom jsDelivr-CDN; Blatt "Comparison" (je Event NEW/NOW, Summen, Platz
+  jetzt, Δ) und "Stage points" (Power Stage orange, Stage-Sieg gelb); Events ohne Ergebnisse werden weggelassen.
   Endpunkte: `GET /scoring/config`, `POST /scoring/club-default`.
   Plan Group Rally2: aktuelle Championship läuft mit `rally2_event` zu Ende, Club-Standard `rally2_stage` für
   alle künftigen. `CLUB_SCORING_INFO` in `index.html` schaltet weiterhin pro Club die Tabs Standings/Rules frei.
