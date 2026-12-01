@@ -1867,7 +1867,7 @@ textarea.inp-std { resize:vertical; }
           <ul>
             <li>Teams start with a colour name, e.g. <b>Team Pink</b> or <b>Team Light Blue</b>.</li>
             <li>Press <b>Show team</b> in the header, enter your PIN and you see your team and its members.</li>
-            <li><b>Every member</b> can give the team a new name there (2–24 characters) until the <b>first event starts</b>. Two teams can't have the same name.</li>
+            <li><b>Every member</b> can give the team a new name there (2–24 characters) until the <b>first event ends</b>. Two teams can't have the same name.</li>
           </ul>
         </div>
 
@@ -5910,7 +5910,7 @@ function _suNextHtml(s) {
     <div style="margin-top:6px;">
       <div>• <b>After the deadline</b> the teams are calculated in advance — balanced by expected points (based on ELO), about 10 % difference at most. Nothing is rolled live.</div>
       <div>• <b>Team reveal:</b> ${rv} It runs live on the Teamed page for everybody at the same time; a pop-up with a countdown appears about 10 minutes before. Stay on the page.</div>
-      <div>• Afterwards you can watch the replay (<b>Team reveal</b> button) and look up your team with <b>Show team</b>. Every team member can rename the team until the first event starts.</div>
+      <div>• Afterwards you can watch the replay (<b>Team reveal</b> button) and look up your team with <b>Show team</b>. Every team member can rename the team until the first event ends.</div>
     </div>
   </details>`;
 }
@@ -5976,7 +5976,7 @@ function _renderTeamModal() {
   const members = (t.members || []).map(m =>
     `<div style="padding:3px 0;font-size:13px;color:${m.toLowerCase() === _su.driverName.toLowerCase() ? 'var(--white)' : '#ccc'};">${escapeHtml(m)}${m.toLowerCase() === _su.driverName.toLowerCase() ? ' <span style="color:#888;">(you)</span>' : ''}</div>`).join('');
   const rename = d.can_rename
-    ? `<p style="font-size:12px;color:#888;margin:14px 0 6px;">Change the team name (${d.min}–${d.max} characters). Every team member can do this until the first event starts.</p>
+    ? `<p style="font-size:12px;color:#888;margin:14px 0 6px;">Change the team name (${d.min}–${d.max} characters). Every team member can do this until the first event ends.</p>
        <input type="text" id="su-team-name" maxlength="${d.max}" value="${escapeHtml(t.name)}"
          onkeydown="if(event.key==='Enter')_suRenameTeam()" style="${_SU_INPUT_STYLE}">
        <div id="su-status" style="margin-bottom:8px;font-size:12px;color:var(--red);">${escapeHtml(_su.note || '')}</div>

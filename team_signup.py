@@ -209,15 +209,19 @@ def clean_team_name(raw, max_len=TEAM_NAME_MAX):
 
 
 def rename_lock(events, now=None):
-    """Umbenennen ist bis zum Start des ersten Events moeglich. events: Zeilen mit start_date (Tabelle
-    events hat KEIN start_at) und status. Rueckgabe None (offen) oder Text, warum gesperrt."""
+    """Umbenennen ist bis zum Ende des ersten Events moeglich (Owner-Entscheid 01.12.2026, vorher: bis zum
+    Start). events: Zeilen mit start_date, end_date, status. Erstes Event = frueheste start_date.
+    Rueckgabe None (offen) oder Text, warum gesperrt."""
     now = now or datetime.now(timezone.utc)
-    for e in events or []:
-        if e.get("status") in (1, 2):
-            return "The first event has started."
-        t = _parse_ts(e.get("start_date") or e.get("start_at"))
-        if t is not None and t <= now:
-            return "The first event has started."
+    evs = sorted(events or [], key=lambda e: str(e.get("start_date") or e.get("start_at") or "9999"))
+    if not evs:
+        return None
+    first = evs[0]
+    if first.get("status") == 2:
+        return "The first event has ended."
+    end = _parse_ts(first.get("end_date"))
+    if end is not None and end <= now:
+        return "The first event has ended."
     return None
 
 
@@ -420,7 +424,7 @@ def register_routes(app, h):
         return {**team, "members": [m["driver_name"] for m in members]}
 
     def _lock_reason(cid):
-        evs = sb_get("events", f"championship_id=eq.{q(cid)}&select=start_date,status")
+        evs = sb_get("events", f"championship_id=eq.{q(cid)}&select=start_date,end_date,status")
         return rename_lock(evs)
 
     def _name_taken(cid, new, exclude_id):
