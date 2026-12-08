@@ -619,6 +619,62 @@ def load_stage_leaderboards_adaptive(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+#  Teilnahmeberechtigung (Teamed): nur angemeldete Fahrer werden gewertet
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _eligible_names(db: SupabaseClient, champ_id: str):
+    """Menge (casefold) der Fahrer, die in dieser Championship mitfahren duerfen: Anmeldungen
+    (team_signups) + Teammitglieder. Gibt es keine Anmeldeliste (alle Clubs ausser Teamed) oder
+    schlaegt die Abfrage fehl, kommt None zurueck = es wird NICHT gefiltert."""
+    try:
+        names = {r.get("driver_name", "") for r in
+                 db.select_all("team_signups", f"championship_id=eq.{champ_id}&select=driver_name")}
+        for t in db.select_all("teams", f"championship_id=eq.{champ_id}&select=team_members(driver_name)"):
+            names |= {m.get("driver_name", "") for m in (t.get("team_members") or [])}
+        names = {n.strip().casefold() for n in names if n and n.strip()}
+        return names or None
+    except Exception as e:
+        log(f"    ⚠ Teilnahmeliste nicht lesbar ({e}) — es wird nicht gefiltert")
+        return None
+
+
+def _event_has_ineligible(db: SupabaseClient, ev_id: str, eligible) -> bool:
+    """True, wenn die gespeicherten Ergebnisse eines Events nicht zur aktuellen Teilnahmeliste passen
+    (Nicht-Angemeldeter mit Punkten, oder als 'not eligible' markierter Fahrer ist inzwischen angemeldet)."""
+    try:
+        for r in db.select_all("event_results", f"event_id=eq.{ev_id}&select=driver_name,ineligible"):
+            known = (r.get("driver_name") or "").strip().casefold() in eligible
+            if bool(r.get("ineligible")) == known:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _write_ineligible_rows(db: SupabaseClient, ev_id: str, championship_id: str, inelig: dict):
+    """Nicht angemeldete Fahrer: Zeile ganz unten ('not eligible'), ohne Platz, ohne Punkte. Eigene Aufrufe,
+    damit ein Fehler (z.B. Spalte `ineligible` fehlt) die normalen Ergebnisse nicht beruehrt."""
+    try:
+        db.delete("event_results", f"event_id=eq.{ev_id}&ineligible=eq.true")
+        rows = []
+        for name, i in inelig.items():
+            tot = i["total_ms"] if i["done"] else None
+            rows.append({
+                "event_id": ev_id, "championship_id": championship_id,
+                "driver_name": name, "driver_id": i["driver_id"], "position": None,
+                "vehicle": i["vehicle"], "platform": i["platform"],
+                "total_time_ms": None, "time": ms_to_display(tot) if tot else "—",
+                "stages_completed": i["done"], "is_dnf": False,
+                "base_points": 0, "cr_multiplier": 1.0, "cr_points": 0, "bonus_points": 0, "total_points": 0,
+                "is_invalid": True, "ineligible": True, "hyp_position": None, "hyp_points": None,
+            })
+        for b in range(0, len(rows), 50):
+            db.upsert("event_results", rows[b:b + 50], on_conflict="id")
+    except Exception as e:
+        log(f"      ⚠ 'Not eligible'-Zeilen nicht geschrieben (SQL ineligible_drivers.sql ausgefuehrt?): {e}")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 #  SYNC: single event (all stages)
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -626,7 +682,8 @@ def sync_event(db: SupabaseClient, client,
                club_id: str, event: dict,
                championship_id: str, car_ratings: dict,
                round_number: int = 0,
-               test: bool = False) -> bool:
+               test: bool = False,
+               eligible=None) -> bool:
 
     ev_settings = event.get("eventSettings") or {}
     ev_id       = event.get("id")
@@ -704,6 +761,28 @@ def sync_event(db: SupabaseClient, client,
         if stage_specs else {}
     )
 
+    # Phase B2: Nicht angemeldete Fahrer (nur Championships mit Anmeldeliste, s. _eligible_names)
+    # werden vor JEDER Berechnung entfernt: kein Platz, keine Punkte, niemand rutscht ihretwegen
+    # nach hinten. Sie landen nur als 'not eligible'-Zeile unten in der Ergebnisliste.
+    inelig: dict = {}
+    if eligible:
+        for lb_id in list(leaderboards):
+            keep = []
+            for e in leaderboards[lb_id]:
+                nm = (e.get("displayName") or "")
+                if nm and nm.strip().casefold() not in eligible:
+                    i = inelig.setdefault(nm, {"driver_id": e.get("ssid", ""), "vehicle": e.get("vehicle", ""),
+                                               "platform": str(e.get("platform", "")), "total_ms": 0, "done": 0})
+                    t_ms = time_str_to_ms(e.get("time", ""))
+                    if t_ms is not None:
+                        i["total_ms"] += t_ms
+                        i["done"] += 1
+                else:
+                    keep.append(e)
+            leaderboards[lb_id] = keep
+        if inelig:
+            log(f"      🚫 Nicht angemeldet, nicht gewertet: {', '.join(sorted(inelig))}")
+
     # Phase C: Ergebnisse in Original-Reihenfolge verarbeiten (Logging + DB-
     # Writes) — unabhängig davon, in welcher Reihenfolge die parallelen
     # RaceNet-Calls in Phase B tatsächlich fertig wurden.
@@ -765,6 +844,8 @@ def sync_event(db: SupabaseClient, client,
 
     if not driver_info:
         log("      ℹ No drivers found across all stages.")
+        if inelig and not test:
+            _write_ineligible_rows(db, ev_id, championship_id, inelig)
         return False
 
     # Sum times per driver; DNF/Finisher decided ONLY by the driver's status
@@ -968,6 +1049,8 @@ def sync_event(db: SupabaseClient, client,
                       event_rows[batch_start:batch_start+50],
                       on_conflict="id")
             time.sleep(0.1)
+    if inelig and not test:
+        _write_ineligible_rows(db, ev_id, championship_id, inelig)
 
     # ── 5. Ensure drivers exist in drivers table ──────────────────────────────
     # Egress-Fix (Session 10): statt der KOMPLETTEN drivers-Tabelle (2200+
@@ -1021,12 +1104,12 @@ def sync_event(db: SupabaseClient, client,
             names = list(driver_info.keys())
             name_list = pg_in_list(names)
             their_results = db.select_all(
-                "event_results", f"driver_name=in.({name_list})&select=driver_name,position,is_dnf"
+                "event_results", f"driver_name=in.({name_list})&select=driver_name,position,is_dnf,is_invalid"
             )
             stats: dict = {}
             for r in their_results:
                 name = r.get("driver_name", "")
-                if not name:
+                if not name or r.get("is_invalid"):   # nicht zaehlende Laeufe (Doppelstarter, not eligible)
                     continue
                 s = stats.setdefault(name, {"starts": 0, "wins": 0})
                 if not r.get("is_dnf", False):
@@ -1218,6 +1301,9 @@ def sync_championship(db: SupabaseClient, client,
     synced  = 0
     skipped = 0
     log(f"    {len(events)} event(s) total.")
+    eligible = _eligible_names(db, champ_id)   # None = keine Anmeldeliste -> kein Filter
+    if eligible:
+        log(f"    ✋ Nur angemeldete Fahrer werden gewertet ({len(eligible)} auf der Liste)")
 
     for round_num, event in enumerate(events, start=1):
         ev_id   = event.get("id")
@@ -1257,11 +1343,17 @@ def sync_championship(db: SupabaseClient, client,
             ev_status = event.get("status", 0)
 
             # Completed with data: skip stage-level reload (dates already backfilled above)
-            if ev_status == 2 and has_stage_results:
+            # Ausnahme: passen die gespeicherten Ergebnisse nicht zur Anmeldeliste (z.B. Nicht-Angemeldeter
+            # mit Punkten aus der Zeit vor dem Filter), wird das Event einmal neu berechnet.
+            stale = bool(eligible) and has_stage_results and ev_status in (0, 2) \
+                and _event_has_ineligible(db, ev_id, eligible)
+            if stale:
+                log(f"      ♻ Rd.{round_num}: Ergebnisse passen nicht zur Anmeldeliste — neu berechnen")
+            if ev_status == 2 and has_stage_results and not stale:
                 skipped += 1
                 continue
             # Status==0 with data already: skip (past championship events)
-            elif ev_status == 0 and has_stage_results:
+            elif ev_status == 0 and has_stage_results and not stale:
                 skipped += 1
                 continue
 
@@ -1276,7 +1368,7 @@ def sync_championship(db: SupabaseClient, client,
             log(f"      📅 Rd.{round_num} dates: {ev_start_bf or '?'} → {ev_end_bf or '?'}")
 
         ok = sync_event(db, client, club_id, event,
-                        champ_id, car_ratings, round_number=round_num, test=test)
+                        champ_id, car_ratings, round_number=round_num, test=test, eligible=eligible)
         if ok:
             synced += 1
         time.sleep(0.5)

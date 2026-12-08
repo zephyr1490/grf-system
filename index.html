@@ -7450,13 +7450,17 @@ async function _fetchAndRenderTeamedResults(eventId) {
   }
 
   try {
-    const [results, stages, stageResults] = await Promise.all([
+    const [resultsRaw, stages, stageResults] = await Promise.all([
       sb('event_results',  `select=*&event_id=eq.${eventId}&order=is_dnf.asc,position.asc`),
       sb('stages',         `select=id,name,stage_number,distance_km&event_id=eq.${eventId}&order=stage_number.asc`),
       sb('stage_results',  `select=driver_name,stage_id,time_str,stage_position,is_dnf&event_id=eq.${eventId}`),
     ]);
 
-    setText('teamed-ev-info-entries', results.length || '—');
+    // Nicht angemeldete Fahrer (ineligible): ganz unten, ohne Platz und Punkte
+    const results = resultsRaw.filter(r => !r.ineligible).concat(resultsRaw.filter(r => r.ineligible));
+    const notElig = results.filter(r => r.ineligible).length;
+    const NE_TITLE = 'Not signed up for this championship — not counted, no points';
+    setText('teamed-ev-info-entries', (results.length - notElig) || '—');
 
     const tbody = $('teamed-results-tbody');
     if (!tbody) return;
@@ -7476,8 +7480,9 @@ async function _fetchAndRenderTeamedResults(eventId) {
     _cacheEventStages(eventId, stages);
 
     tbody.innerHTML = results.map((r, i) => {
+      const ne        = !!r.ineligible;
       const dnf       = r.is_dnf;
-      const posStr    = dnf ? 'DNF' : String(r.position || i + 1).padStart(2, '0');
+      const posStr    = ne ? 'N/E' : dnf ? 'DNF' : String(r.position || i + 1).padStart(2, '0');
       const crStr     = r.cr_multiplier != null ? Number(r.cr_multiplier).toFixed(2) : '—';
       const rowId     = `teamed-stages-row-${r.driver_id || i}`;
 
@@ -7505,22 +7510,23 @@ async function _fetchAndRenderTeamedResults(eventId) {
       }
 
       return `
-        <tr${dnf ? ' style="opacity:.55"' : ''} style="cursor:pointer;" onclick="toggleStageRow('${rowId}')">
-          <td class="${rankClass(i)}" data-label="#">${posStr}</td>
+        <tr${ne ? ` title="${NE_TITLE}"` : ''} style="cursor:pointer;${ne ? 'opacity:.4;font-style:italic;' : dnf ? 'opacity:.55;' : ''}" onclick="toggleStageRow('${rowId}')">
+          <td class="${ne ? '' : rankClass(i)}" data-label="#">${posStr}</td>
           <td data-label="DRIVER">${escapeHtml(r.driver_name) || '—'}</td>
           <td style="font-size:12px;color:#aaa;" data-label="VEHICLE">${escapeHtml(r.vehicle) || '—'}</td>
           <td data-label="TIME">${fmtStageTime(r.time) || '—'}</td>
-          <td data-label="BASE">${r.base_points ?? '—'}</td>
-          <td class="ev" data-label="×CR">${crStr}</td>
-          <td class="ev" style="color:var(--green);" data-label="TOTAL">${fmtPts(r.total_points)}</td>
+          <td data-label="BASE">${ne ? '—' : (r.base_points ?? '—')}</td>
+          <td class="ev" data-label="×CR">${ne ? '—' : crStr}</td>
+          <td class="ev" style="color:var(--green);" data-label="TOTAL">${ne ? 'not eligible' : fmtPts(r.total_points)}</td>
         </tr>${stageRow}`;
     }).join('');
 
     const slimTbody = $('teamed-results-slim-tbody');
     if (slimTbody) {
       slimTbody.innerHTML = results.map((r, i) => {
+        const ne     = !!r.ineligible;
         const dnf    = r.is_dnf;
-        const posStr = dnf ? 'DNF' : String(r.position || i + 1).padStart(2, '0');
+        const posStr = ne ? 'N/E' : dnf ? 'DNF' : String(r.position || i + 1).padStart(2, '0');
         const crStr  = r.cr_multiplier != null ? Number(r.cr_multiplier).toFixed(2) : '—';
         const rowId  = `teamed-results-slim-${i}`;
 
@@ -7531,11 +7537,11 @@ async function _fetchAndRenderTeamedResults(eventId) {
         }).join('');
 
         return `
-          <tr${dnf ? ' style="opacity:.55"' : ''} onclick="toggleSlimDetail('${rowId}')">
-            <td class="${rankClass(i)}">${posStr}</td>
+          <tr${ne ? ` title="${NE_TITLE}" style="opacity:.4;font-style:italic;"` : dnf ? ' style="opacity:.55"' : ''} onclick="toggleSlimDetail('${rowId}')">
+            <td class="${ne ? '' : rankClass(i)}">${posStr}</td>
             <td>${escapeHtml(r.driver_name) || '—'}</td>
             <td style="font-size:12px;color:#aaa;">${escapeHtml(r.vehicle) || '—'}</td>
-            <td class="ev" style="color:var(--green);">${fmtPts(r.total_points)}</td>
+            <td class="ev" style="color:var(--green);">${ne ? 'n/e' : fmtPts(r.total_points)}</td>
           </tr>
           <tr class="slim-detail-row" id="${rowId}">
             <td colspan="4">
@@ -7550,11 +7556,11 @@ async function _fetchAndRenderTeamedResults(eventId) {
       }).join('');
     }
 
-    const finishers = results.filter(r => !r.is_dnf).length;
+    const finishers = results.filter(r => !r.is_dnf && !r.ineligible).length;
     const dnfs      = results.filter(r => r.is_dnf).length;
     const statusStr = ev.status === 1 ? ' ● LIVE' : ev.status === 2 ? ' ✓ FINISHED' : '';
     setText('teamed-results-hdr',
-      `${rdLabel} ${evLabel} — ${finishers} FINISHED · ${dnfs} DNF${statusStr}`.trim()
+      `${rdLabel} ${evLabel} — ${finishers} FINISHED · ${dnfs} DNF${notElig ? ` · ${notElig} NOT ELIGIBLE` : ''}${statusStr}`.trim()
     );
 
     const hdrRight = $('teamed-results-hdr')?.querySelector('.col-hdr-right');
@@ -7596,10 +7602,13 @@ async function loadTeamedStandings() {
 
     const evOrder = evs.map(e => e.id);
 
-    const results = await sb(
+    const resultsAll = await sb(
       'event_results',
-      `select=driver_name,vehicle,total_points,event_id,is_dnf&championship_id=eq.${_teamedChampId}&order=event_id.asc`
+      `select=driver_name,vehicle,total_points,event_id,is_dnf,is_invalid&championship_id=eq.${_teamedChampId}&order=event_id.asc`
     );
+
+    // Nicht zaehlende Zeilen (nicht angemeldet / Doppelstarter) fliessen nirgends ein
+    const results = resultsAll.filter(r => !r.is_invalid);
 
     if (!results.length) {
       setHTML('teamed-standings-tbody', emptyRow(10, 'NO STANDINGS DATA', 'Standings appear after the first event.'));

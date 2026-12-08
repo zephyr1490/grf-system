@@ -1732,6 +1732,8 @@ def _scoring_compute(champ_id: str, mode_override=None) -> dict:
         pts = {k: sum(v) for k, v in detail.items()} if detail is not None else None
         bonus_per_win = cfg["stage_bonus_points"] if cfg else 0
         for r in ev_rows:
+            if r.get("ineligible"):   # nicht angemeldet (Teamed): bleibt unangetastet
+                continue
             cr = float(r.get("cr_multiplier") or 1.0)
             row = {"id": r["id"], "event_id": r["event_id"], "championship_id": champ_id,
                    "driver_name": r["driver_name"]}
@@ -2307,8 +2309,10 @@ def _maybe_refresh_driver_stats_summary(log):
 
     log("Refreshing driver stats summary (once-daily, full history scan)...")
     all_results = sb_get_all("event_results", "select=driver_name,event_id,position,is_dnf,is_invalid")
-    all_events  = sb_get_all("events", "select=id,club_id")
-    event_club  = {e["id"]: e.get("club_id") for e in all_events}
+    all_events  = sb_get_all("events", "select=id,club_id,championship_id")
+    # Fallback: aeltere Events haben evtl. kein club_id -> ueber die Championship zuordnen
+    champ_club  = {c["id"]: c.get("club_id") for c in sb_get_all("championships", "select=id,club_id")}
+    event_club  = {e["id"]: (e.get("club_id") or champ_club.get(e.get("championship_id"))) for e in all_events}
 
     stats = {}
     for r in all_results:
