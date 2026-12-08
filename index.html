@@ -773,6 +773,8 @@ textarea.inp-std { resize:vertical; }
   .slim-dotcol td:nth-child(3), .slim-dotcol th:nth-child(3),
   .slim-dotcol td:nth-child(4), .slim-dotcol th:nth-child(4) { max-width:none; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .slim-detail-row td { padding:0 !important; border-bottom:1px solid #1a1a1a; }
+  .slim-detail-row td { white-space:normal; }
+  .slim-detail-row .slim-detail-extra { white-space:normal; overflow-wrap:anywhere; }
   .slim-detail-row .slim-detail-inner, .slim-detail-row .slim-detail-label, .slim-detail-row .slim-detail-extra { display:none; }
   .slim-detail-row.open .slim-detail-inner { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; padding:10px 12px; background:#151717; }
   .slim-detail-row.open .slim-detail-label {
@@ -8118,7 +8120,7 @@ async function loadTeamedStandings() {
           <tr class="slim-detail-row" id="${rowId}">
             <td colspan="4">
               <div class="slim-detail-label">MEMBERS</div>
-              <div class="slim-detail-extra">${escapeHtml(membersStr)}</div>
+              <div class="slim-detail-extra">${t.members.map(n => escapeHtml(memberLbl(n))).join('<br>')}</div>
               <div class="slim-detail-inner">${roundBadges}</div>
             </td>
           </tr>`;
