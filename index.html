@@ -1171,6 +1171,11 @@ textarea.inp-std { resize:vertical; }
            der aktuellen Championship, absteigend sortiert. Bewusst einfache
            Variante (keine Streichresultate/Team-Wertung wie bei Themed) —
            kann bei Bedarf später erweitert werden. -->
+      <!-- SUB-TAB: ARCHIVE — vergangene Championships dieses Clubs -->
+      <div class="themed-tab" id="cd-tab-archive">
+        <div class="standings-wrap" id="club-archive-body"></div>
+      </div>
+
       <div class="themed-tab" id="cd-tab-standings">
         <!-- Für generische (RaceNet-native) Clubs: einfache Rangliste, wie
              bisher. Für Clubs mit CUSTOM_SCORING (aktuell nur 14317): per
@@ -1255,6 +1260,7 @@ textarea.inp-std { resize:vertical; }
       <div class="sub-tab" data-tab="carratings" onclick="showSubTab('carratings',this)">Car Ratings</div>
       <div class="sub-tab" data-tab="challenges" onclick="showSubTab('challenges',this)">Challenges &amp; Rules</div>
       <div class="sub-tab" data-tab="stats" onclick="showSubTab('stats',this)">Stats</div>
+      <div class="sub-tab" data-tab="archive" onclick="showSubTab('archive',this)">Archive</div>
       <div class="sub-tab" data-tab="rules" onclick="showSubTab('rules',this)">Ruleset</div>
     </div>
 
@@ -1448,6 +1454,10 @@ textarea.inp-std { resize:vertical; }
          zusätzlich stehen, Owner-Entscheidung), hier aber als durchgehend
          sichtbare Referenzseite statt Klapp-Karten — wer hierher
          navigiert, will die Regeln lesen, nicht erst aufklappen. -->
+    <div class="themed-tab" id="tab-archive">
+      <div class="standings-wrap" id="themed-archive-body"></div>
+    </div>
+
     <div class="themed-tab" id="tab-rules">
 
       <div class="club-directory-wrap">
@@ -1690,6 +1700,7 @@ textarea.inp-std { resize:vertical; }
       <div class="sub-tab" data-tab="carratings" onclick="showTeamedSubTab('carratings',this)">Car Ratings</div>
       <div class="sub-tab" data-tab="challenges" onclick="showTeamedSubTab('challenges',this)">Rules</div>
       <div class="sub-tab" data-tab="stats" onclick="showTeamedSubTab('stats',this)">Stats</div>
+      <div class="sub-tab" data-tab="archive" onclick="showTeamedSubTab('archive',this)">Archive</div>
       <div class="sub-tab" data-tab="guide" onclick="showTeamedSubTab('guide',this)">How It Works</div>
     </div>
 
@@ -1809,6 +1820,10 @@ textarea.inp-std { resize:vertical; }
     </div>
 
     <!-- TAB: HOW IT WORKS (Spieler-Anleitung: Anmeldung, ELO/Placement, Wünsche, Auslosung, Reveal) -->
+    <div class="themed-tab" id="tab-teamed-archive">
+      <div class="standings-wrap" id="teamed-archive-body"></div>
+    </div>
+
     <div class="themed-tab" id="tab-teamed-guide">
       <div class="challenge-box" style="max-width:860px;">
         <div class="col-hdr" style="margin-bottom:10px;">HOW IT WORKS — SIGN-UP, TEAM WISHES &amp; THE DRAW</div>
@@ -3487,6 +3502,7 @@ function showSubTab(name, el) {
   if (name === 'standings')  loadStandings();
   if (name === 'carratings') loadCarRatings();
   if (name === 'challenges') loadChallenges();
+  if (name === 'archive')    archiveOpen('themed', '23799', typeof _themedChampId !== 'undefined' ? _themedChampId : null);
   if (name === 'stats' && !_themedStatsLoaded) {
     _themedStatsLoaded = true;
     loadClubStatPair('23799', 'club_event_win_stats', 'club_podium_stats', 'themed-stats-stagewins', 'themed-stats-podiums', null);
@@ -3516,6 +3532,180 @@ function showAdminTab(name, el) {
   if (name === 'team-signup') adminTsInit();
 
   _syncHash('admin', name);
+}
+
+// ── ARCHIVE: vergangene Championships eines Clubs ─────────────────────────
+// Eigener Tab (Club-Detail, Themed, Teamed). Liste = alle Championships des Clubs mit Events, ausser der
+// aktuellen, neueste zuerst, nur mit Datum von–bis (keine IDs). Daten werden erst beim Auswählen geladen
+// (Events + Ergebnisse EINER Championship, ~40 KB) und für die Sitzung gemerkt; die Standard-Ansichten
+// bleiben unberührt.
+const _arch = { club: {}, themed: {}, teamed: {} };   // pro Seite: {clubId, champs, selected, view, event}
+const _archCache = {};                                 // champId -> {events, results, teams, standings}
+const _ARCH_MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+function _archDate(d) {
+  if (!d) return '';
+  const [y, m, dd] = String(d).slice(0, 10).split('-').map(Number);
+  return y ? `${String(dd).padStart(2, '0')} ${_ARCH_MON[m - 1]} ${y}` : '';
+}
+function _archRange(c) {
+  const a = _archDate(c.start_date), b = _archDate(c.end_date);
+  return a && b ? `${a} – ${b}` : (a ? `from ${a}` : 'date unknown');
+}
+
+async function archiveOpen(p, clubId, currentChampId) {
+  const body = $(p + '-archive-body'); if (!body) return;
+  const st = _arch[p];
+  if (st.clubId === String(clubId) && st.champs) return;        // schon geladen
+  body.innerHTML = '<div class="empty"><div class="empty-title">LOADING…</div></div>';
+  try {
+    const [champs, evRows] = await Promise.all([
+      sb('championships', `select=*&club_id=eq.${encodeURIComponent(clubId)}&order=start_date.desc.nullslast`),
+      sb('events', `select=championship_id&club_id=eq.${encodeURIComponent(clubId)}`),
+    ]);
+    const withEvents = new Set(evRows.map(e => e.championship_id));
+    const live = currentChampId || (champs[0] && champs[0].id);
+    const list = champs.filter(c => withEvents.has(c.id) && c.id !== live);
+    st.clubId = String(clubId); st.champs = list; st.view = 'standings'; st.event = null;
+    if (!list.length) {
+      body.innerHTML = '<div class="empty"><div class="empty-title">NO PAST CHAMPIONSHIPS YET</div>'
+        + '<div class="empty-sub">Finished championships of this club will appear here.</div></div>';
+      return;
+    }
+    st.selected = list[0].id;
+    body.innerHTML = `<div class="st-view-row"><span>SEASON:</span>
+        <select id="${p}-arch-select">${list.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(_archRange(c))}</option>`).join('')}</select>
+        <span id="${p}-arch-viewbtns"></span></div>
+      <div id="${p}-arch-content"></div>`;
+    $(p + '-arch-select').onchange = e => { st.selected = e.target.value; st.view = 'standings'; st.event = null; archiveShow(p); };
+    archiveShow(p);
+  } catch (err) {
+    console.error('[archiveOpen]', err);
+    body.innerHTML = '<div class="empty"><div class="empty-title">ERROR</div><div class="empty-sub">Could not load the archive.</div></div>';
+  }
+}
+
+async function _archData(p, champ) {
+  if (_archCache[champ.id]) return _archCache[champ.id];
+  const q = encodeURIComponent(champ.id);
+  const wantTeams = p !== 'club';
+  const [events, results, teams] = await Promise.all([
+    sb('events', `select=id,round_number,location,name&championship_id=eq.${q}&order=round_number.asc`),
+    sbAll('event_results', `select=driver_name,vehicle,total_points,event_id,is_dnf,is_invalid,position,time&championship_id=eq.${q}&order=event_id.asc`),
+    wantTeams ? sb('teams', `championship_id=eq.${q}&select=id,name,color,team_members(driver_name)`) : Promise.resolve([]),
+  ]);
+  const d = { events, results: results.filter(r => !r.is_invalid), teams, standings: null };
+  _archCache[champ.id] = d;
+  return d;
+}
+
+async function archiveShow(p) {
+  const st = _arch[p], box = $(p + '-arch-content'); if (!box) return;
+  const champ = st.champs.find(c => c.id === st.selected); if (!champ) return;
+  box.innerHTML = '<div class="empty"><div class="empty-title">LOADING…</div></div>';
+  try {
+    const d = await _archData(p, champ);
+    if (st.selected !== champ.id) return;                       // inzwischen andere Season gewählt
+    let computed = p !== 'club';
+    if (p === 'club') {
+      const scoring = CLUB_SCORING_INFO[String(st.clubId)];
+      computed = !!scoring && await scoringApplies(scoring, champ);
+      if (!computed && !d.standings) {
+        d.standings = await sbAll('championship_standings',
+          `select=driver_name,points_accumulated&championship_id=eq.${encodeURIComponent(champ.id)}&order=points_accumulated.desc`);
+      }
+    }
+    if (!d.results.length && !(d.standings && d.standings.length)) {
+      $(p + '-arch-viewbtns').innerHTML = '';
+      box.innerHTML = '<div class="empty"><div class="empty-title">NO RESULTS STORED</div></div>';
+      return;
+    }
+    $(p + '-arch-viewbtns').innerHTML =
+      ['standings', 'results'].map(v =>
+        `<button class="ev-btn${st.view === v ? ' active' : ''}" onclick="_archSetView('${p}','${v}')">${v === 'standings' ? 'Standings' : 'Results'}</button>`).join(' ');
+    box.innerHTML = st.view === 'results' ? _archResultsHtml(p, d, computed, st) : _archStandingsHtml(p, champ, d, computed);
+    const evSel = box.querySelector('select.arch-ev');
+    if (evSel) evSel.onchange = e => { st.event = e.target.value; archiveShow(p); };
+  } catch (err) {
+    console.error('[archiveShow]', err);
+    box.innerHTML = '<div class="empty"><div class="empty-title">ERROR</div><div class="empty-sub">Could not load this championship.</div></div>';
+  }
+}
+function _archSetView(p, v) { _arch[p].view = v; archiveShow(p); }
+
+function _archTable(head, rows) {
+  return `<div style="overflow-x:auto;"><table class="standings-table"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function _archStandingsHtml(p, champ, d, computed) {
+  if (!computed) {
+    const rows = (d.standings || []).map((r, i) => `<tr><td class="${rankClass(i)}">${String(i + 1).padStart(2, '0')}</td>
+      <td>${escapeHtml(r.driver_name)}</td><td class="ev" style="color:var(--green);font-weight:bold;">${Math.round(r.points_accumulated ?? 0)}</td></tr>`).join('');
+    return '<div style="font-size:11px;color:#777;padding:4px 2px 8px;">Final standings as reported by RaceNet.</div>'
+      + _archTable('<th>#</th><th>DRIVER</th><th>POINTS</th>', rows);
+  }
+  const evs = d.events.filter(e => d.results.some(r => r.event_id === e.id));
+  const bestOf = champ.best_of_events || null;
+  const drivers = {};
+  d.results.forEach(r => {
+    if (!r.driver_name) return;
+    const x = drivers[r.driver_name] = drivers[r.driver_name] || { name: r.driver_name, vehicles: new Set(), pts: {}, total: 0, dropped: new Set() };
+    if (r.vehicle) x.vehicles.add(r.vehicle);
+    x.pts[r.event_id] = (x.pts[r.event_id] || 0) + (r.total_points ?? 0);
+  });
+  Object.values(drivers).forEach(x => {
+    Object.keys(x.pts).forEach(k => { x.pts[k] = Math.round(x.pts[k]); });
+    const sorted = Object.entries(x.pts).sort((a, b) => b[1] - a[1]);
+    const n = bestOf ? Math.min(bestOf, sorted.length) : sorted.length;
+    x.total = sorted.slice(0, n).reduce((s, e) => s + e[1], 0);
+    sorted.slice(n).forEach(e => x.dropped.add(e[0]));
+  });
+  const ranked = Object.values(drivers).sort((a, b) => b.total - a.total);
+  const rh = evs.map(e => `<th style="font-size:11px;" title="${escapeHtml(e.location || e.name || '')}">R${e.round_number || '?'}</th>`).join('');
+  const cells = x => evs.map(e => {
+    const v = x.pts[e.id];
+    return v == null ? '<td style="color:#555;">—</td>'
+      : `<td style="font-size:12px;color:${x.dropped.has(e.id) ? '#555;text-decoration:line-through' : '#ccc'};">${fmtPts(v)}</td>`;
+  }).join('');
+  const car = x => x.vehicles.size === 1 ? [...x.vehicles][0] : `${x.vehicles.size} cars`;
+  let html = '';
+
+  if (d.teams.length) {                                          // Team-Wertung (Teamed / frühere Team-Championships)
+    const memberTeam = {};
+    d.teams.forEach(t => (t.team_members || []).forEach(m => { memberTeam[m.driver_name] = t.id; }));
+    const rows = d.teams.map(t => {
+      const members = (t.team_members || []).map(m => m.driver_name);
+      const mem = members.map(n => drivers[n]).filter(Boolean);
+      let total = mem.reduce((s, x) => s + x.total, 0), bonus = 0;
+      return { t, members, total, bonus };
+    }).filter(r => r.members.length).sort((a, b) => b.total - a.total);
+    html += '<div class="col-hdr" style="margin:4px 0;">TEAMS</div>' + _archTable('<th>#</th><th>TEAM</th><th>DRIVERS</th><th>TOTAL</th>',
+      rows.map((r, i) => `<tr><td class="${rankClass(i)}">${String(i + 1).padStart(2, '0')}</td>
+        <td><span style="display:inline-block;width:9px;height:9px;background:${escapeHtml(r.t.color || '#c0392b')};margin-right:6px;"></span>${escapeHtml(r.t.name)}</td>
+        <td style="font-size:12px;color:#aaa;">${r.members.map(escapeHtml).join(', ')}</td>
+        <td class="ev" style="color:var(--green);font-weight:bold;">${fmtPts(r.total)}</td></tr>`).join(''))
+      + '<div class="col-hdr" style="margin:14px 0 4px;">DRIVERS</div>';
+  }
+  html += _archTable(`<th>#</th><th>DRIVER</th><th>CAR</th>${rh}<th>TOTAL</th>`,
+    ranked.map((x, i) => `<tr><td class="${rankClass(i)}">${String(i + 1).padStart(2, '0')}</td><td>${escapeHtml(x.name)}</td>
+      <td style="font-size:12px;color:#aaa;">${escapeHtml(car(x))}</td>${cells(x)}<td class="ev" style="color:var(--green);font-weight:bold;">${fmtPts(x.total)}</td></tr>`).join(''));
+  if (d.teams.length) html += '<div style="font-size:11px;color:#777;padding:6px 2px;">Team totals show driver points only (without the loyalty bonus).</div>';
+  if (bestOf) html += `<div style="font-size:11px;color:#777;padding:6px 2px;">Best ${bestOf} results per driver count; dropped rounds are struck through.</div>`;
+  return html;
+}
+
+function _archResultsHtml(p, d, computed, st) {
+  const evs = d.events.filter(e => d.results.some(r => r.event_id === e.id));
+  if (!evs.length) return '<div class="empty"><div class="empty-title">NO RESULTS STORED</div></div>';
+  if (!st.event || !evs.some(e => e.id === st.event)) st.event = evs[0].id;
+  const sel = `<div class="st-view-row"><span>EVENT:</span><select class="arch-ev">${evs.map(e =>
+    `<option value="${escapeHtml(e.id)}"${e.id === st.event ? ' selected' : ''}>R${e.round_number || '?'} — ${escapeHtml(e.location || e.name || '')}</option>`).join('')}</select></div>`;
+  const rows = d.results.filter(r => r.event_id === st.event)
+    .sort((a, b) => (a.is_dnf ? 1 : 0) - (b.is_dnf ? 1 : 0) || (a.position || 999) - (b.position || 999))
+    .map((r, i) => `<tr${r.is_dnf ? ' style="opacity:.55"' : ''}><td class="${r.is_dnf ? '' : rankClass(i)}">${r.is_dnf ? 'DNF' : String(r.position || i + 1).padStart(2, '0')}</td>
+      <td>${escapeHtml(r.driver_name)}</td><td style="font-size:12px;color:#aaa;">${escapeHtml(r.vehicle || '—')}</td>
+      <td>${fmtStageTime(r.time) || '—'}</td>${computed ? `<td class="ev" style="color:var(--green);">${fmtPts(r.total_points)}</td>` : ''}</tr>`).join('');
+  return sel + _archTable(`<th>#</th><th>DRIVER</th><th>VEHICLE</th><th>TIME</th>${computed ? '<th>PTS</th>' : ''}`, rows);
 }
 
 // ── 4b. HASH-ROUTER (Deep-Links, z.B. #themed/standings) ───────
@@ -3972,6 +4162,7 @@ async function showClubDetail(clubId, initialTab = 'results') {
   _clubDetailStatsLoaded      = false;
   _clubDetailStandingsLoaded  = false;
   _clubDetailActiveEvent      = null;
+  _arch.club = {};
   // Stats-Scope-Toggle ebenfalls zurücksetzen — sonst könnte der Toggle
   // optisch noch eine andere Gruppe vom vorher geöffneten Club zeigen,
   // während der automatische Erst-Load (unten in showClubDetailTab)
@@ -4004,6 +4195,7 @@ async function showClubDetail(clubId, initialTab = 'results') {
       <div class="sub-tab" data-tab="results" onclick="showClubDetailTab('results',this)">Live Results</div>
       <div class="sub-tab" data-tab="standings" onclick="showClubDetailTab('standings',this)">Standings</div>
       <div class="sub-tab" data-tab="stats" onclick="showClubDetailTab('stats',this)">Stats</div>
+      <div class="sub-tab" data-tab="archive" onclick="showClubDetailTab('archive',this)">Archive</div>
       ${scoring ? `<div class="sub-tab" data-tab="rules" onclick="showClubDetailTab('rules',this)">Rules</div>` : ''}
     `;
   }
@@ -4011,6 +4203,7 @@ async function showClubDetail(clubId, initialTab = 'results') {
   const tab = (initialTab === 'stats') ? 'stats'
             : (initialTab === 'standings') ? 'standings'
             : (initialTab === 'rules' && scoring) ? 'rules'
+            : (initialTab === 'archive') ? 'archive'
             : 'results';
   showClubDetailTab(tab, _findSubTabEl('#club-detail-view', tab));
 
@@ -4148,6 +4341,7 @@ function showClubDetailTab(tab, el) {
     _clubDetailStatsLoaded = true;
     loadClubStatPair(_clubDetailId, 'club_event_win_stats', 'club_podium_stats', 'club-detail-stagewins', 'club-detail-podiums', null);
   }
+  if (tab === 'archive') archiveOpen('club', _clubDetailId, typeof _clubDetailChampId !== 'undefined' ? _clubDetailChampId : null);
   if (tab === 'standings' && !_clubDetailStandingsLoaded) {
     _clubDetailStandingsLoaded = true;
     loadClubStandings(_clubDetailId);
@@ -7332,6 +7526,7 @@ function showTeamedSubTab(name, el) {
   if (name === 'carratings') loadTeamedCarRatings();
   if (name === 'challenges') loadTeamedChallenges();
   if (name === 'guide')      _teamedRenderGuide();
+  if (name === 'archive')    archiveOpen('teamed', '39230', typeof _teamedChampId !== 'undefined' ? _teamedChampId : null);
   if (name === 'stats' && !_teamedStatsLoaded) {
     _teamedStatsLoaded = true;
     loadClubStatPair('39230', 'club_event_win_stats', 'club_podium_stats', 'teamed-stats-stagewins', 'teamed-stats-podiums', null);
