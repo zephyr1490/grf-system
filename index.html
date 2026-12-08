@@ -210,6 +210,12 @@ body::after {
   display:flex; align-items:center; background:var(--gray-dark);
   border-bottom:2px solid var(--gray-dark);
 }
+.elo-filter-bar { flex-wrap:wrap; gap:8px; padding:8px 12px; }
+.elo-filter-bar select {
+  background:#252729; border:1px solid #333; color:var(--gray-light);
+  font-family:var(--ui-font); font-size:12px; padding:5px 8px; outline:none; max-width:100%;
+}
+.elo-filter-bar select.picked { border-color:var(--red); color:var(--white); }
 .elo-search-row {
   display:flex; align-items:center; gap:6px; background:var(--gray-dark);
   padding:8px 12px; border-bottom:2px solid var(--gray-dark);
@@ -1565,17 +1571,19 @@ textarea.inp-std { resize:vertical; }
     <div id="elo-track-hint" style="display:none; background:var(--panel); border-left:3px solid var(--red-dark); padding:8px 12px; font-size:12px; color:#ddd;"></div>
 
     <!-- FILTER BAR -->
-    <div class="elo-filter-bar" style="flex-wrap:wrap; gap:8px; padding:8px 12px; align-items:center;">
-      <span class="event-selector-lbl" style="font-size:12px; color:#333;">FILTER:</span>
-      <button class="ev-btn" onclick="eloFilter('all',this)">All Drivers (incl. Provisional)</button>
-      <button class="ev-btn active" onclick="eloFilter('active',this)">Active Only</button>
-      <button class="ev-btn" onclick="eloFilter('inactive',this)">Inactive Only</button>
-      <button class="ev-btn" onclick="eloFilter('established',this)">Established (20+ starts)</button>
-      <button class="ev-btn" onclick="eloFilter('improved',this)">Most Improved</button>
-      <div class="menu-sep" style="height:20px; margin:0 4px;"></div>
-      <span class="event-selector-lbl" style="font-size:12px; color:#333;">CLUB:</span>
-      <button class="ev-btn active" id="elo-club-all" onclick="eloClub('all',this)">All Clubs</button>
-      <span id="elo-club-buttons" style="display:contents;"></span>
+    <div class="elo-filter-bar">
+      <span class="event-selector-lbl" style="font-size:12px; color:#333;">DRIVERS:</span>
+      <select id="elo-filter-select" onchange="eloFilter(this.value,this)">
+        <option value="active" selected>Active only</option>
+        <option value="all">All drivers (incl. provisional)</option>
+        <option value="inactive">Inactive only</option>
+        <option value="established">Established (20+ starts)</option>
+        <option value="improved" id="elo-opt-improved">Most improved (7D, Overall only)</option>
+      </select>
+      <span class="event-selector-lbl" style="font-size:12px; color:#333; margin-left:6px;">CLUB:</span>
+      <select id="elo-club-select" onchange="eloClub(this.value,this)">
+        <option value="all" selected>All clubs</option>
+      </select>
     </div>
     <div class="elo-search-row">
       <span class="event-selector-lbl" style="font-size:12px; color:#333;">SEARCH:</span>
@@ -7951,7 +7959,7 @@ async function loadEloData(includeAll = false) {
     const [totalCount, drivers, statsSummary, deltaMap, clubs] = await Promise.all([
       _eloTotalDriverCount != null ? Promise.resolve(_eloTotalDriverCount) : sbCount('drivers'),
       sbAll('drivers', driverParams),
-      sbAll('driver_stats_summary', 'select=driver_name,best_position,dnf_count,total_starts,club_ids'),
+      sbAll('driver_stats_summary', 'select=driver_name,best_position,dnf_count,total_starts,club_ids&order=driver_name.asc'),  // order explizit: sbAll hängt sonst order=id.asc an, die Tabelle hat keine id -> 400 -> leer
       fetchEloDeltaMap(7),
       sb('clubs',      'select=club_id,name'),
     ]);
@@ -7995,12 +8003,13 @@ async function loadEloData(includeAll = false) {
     const clubIdsInUse = [...new Set(_eloData.flatMap(d => d.clubIds))].sort(
       (a, b) => (clubNameById[a] || a).localeCompare(clubNameById[b] || b)
     );
-    const clubBtnContainer = $('elo-club-buttons');
-    if (clubBtnContainer) {
-      clubBtnContainer.innerHTML = clubIdsInUse.map(id => {
-        const label = clubNameById[id] || `Club ${id}`;
-        return `<button class="ev-btn" onclick="eloClub('${id}',this)">${escapeHtml(label)}</button>`;
-      }).join('');
+    const clubSel = $('elo-club-select');
+    if (clubSel) {
+      clubSel.innerHTML = '<option value="all">All clubs</option>' + clubIdsInUse.map(id =>
+        `<option value="${escapeHtml(id)}">${escapeHtml(clubNameById[id] || `Club ${id}`)}</option>`).join('');
+      clubSel.value = clubIdsInUse.includes(_eloClubFilter) ? _eloClubFilter : 'all';
+      _eloClubFilter = clubSel.value;
+      clubSel.classList.toggle('picked', _eloClubFilter !== 'all');
     }
 
     // elo_change am rohen drivers-Array anhängen (für renderMostImproved,
@@ -8039,6 +8048,13 @@ function eloSetTrack(track) {
   const hint = $('elo-track-hint');
 
   if (overallBtn) overallBtn.classList.toggle('active', _eloTrack === 'overall');
+  // "Most improved" basiert auf Δ 7D, das nur für Overall existiert -> in Track-Ansichten nicht wählbar.
+  const impOpt = $('elo-opt-improved');
+  if (impOpt) impOpt.disabled = _eloTrack !== 'overall';
+  if (_eloTrack !== 'overall' && _eloFilterMode === 'improved') {
+    _eloFilterMode = 'active';
+    const fs = $('elo-filter-select'); if (fs) { fs.value = 'active'; fs.classList.remove('picked'); }
+  }
   [eraSel, surfaceSel, drivetrainSel].forEach(sel => {
     if (!sel) return;
     const belongsToThisTrack = [...sel.options].some(o => o.value === _eloTrack);
@@ -8217,20 +8233,14 @@ async function eloLoadTrackView(track) {
 }
 
 function eloClub(clubId, el) {
-  _eloClubFilter = clubId;
-  document.querySelectorAll('#page-elo .ev-btn').forEach(b => {
-    if (b.getAttribute('onclick')?.includes('eloClub')) b.classList.remove('active');
-  });
-  if (el) el.classList.add('active');
+  _eloClubFilter = clubId || 'all';
+  if (el) el.classList.toggle('picked', _eloClubFilter !== 'all');
   eloRender();
 }
 
 async function eloFilter(mode, el) {
   _eloFilterMode = mode;
-  document.querySelectorAll('#page-elo .elo-filter-bar .ev-btn').forEach(b => {
-    if (b.getAttribute('onclick')?.includes('eloFilter')) b.classList.remove('active');
-  });
-  if (el) el.classList.add('active');
+  if (el) el.classList.toggle('picked', mode !== 'active');
 
   // "All Drivers" (inkl. Provisional, <5 Starts) — inzwischen (Session 8)
   // Standard-Fetch schon beim ersten ELO-Seitenaufruf (siehe loadHome()-
@@ -8240,10 +8250,8 @@ async function eloFilter(mode, el) {
   // eigene Dimension zu Established und dürfen nicht heimlich darauf
   // verengt sein.
   if (['all', 'active', 'inactive'].includes(mode) && !_eloIncludeAll) {
-    const originalLabel = el ? el.textContent : '';
-    if (el) el.textContent = 'Loading…';
-    await loadEloData(true);
-    if (el) el.textContent = originalLabel;
+    if (el) el.disabled = true;
+    try { await loadEloData(true); } finally { if (el) el.disabled = false; }
     return; // loadEloData() ruft eloRender() selbst schon auf
   }
   eloRender();
@@ -8258,7 +8266,12 @@ function eloRender() {
   if (_eloFilterMode === 'established') data = data.filter(d => d.established);
   if (_eloFilterMode === 'improved')    data = data.filter(d => d.delta > 0).sort((a, b) => b.delta - a.delta);
   if (_eloClubFilter !== 'all')         data = data.filter(d => d.clubIds.includes(_eloClubFilter));
-  if (search)                           data = data.filter(d => d.name.toLowerCase().includes(search));
+
+  // Die Suche filtert nur noch: Die Platzierung bleibt die aus der Ansicht mit den gewählten Filtern
+  // (Track + Drivers + Club), also ohne Suche. Ein Treffer, der dort #17 war, bleibt #17.
+  const _rank = new Map(data.map((d, i) => [d.name, i]));
+  if (search) data = data.filter(d => d.name.toLowerCase().includes(search));
+  const rankOf = d => String(_rank.get(d.name) + 1).padStart(2, '0');
 
   const tbody = $('elo-full-tbody');
   if (!tbody) return;
@@ -8266,7 +8279,7 @@ function eloRender() {
   tbody.innerHTML = data.length
     ? data.map((d, i) => `
         <tr class="${d.inactive ? 'elo-row-inactive' : ''}">
-          <td class="${rankClass(i)}" data-label="#">${String(i + 1).padStart(2, '0')}</td>
+          <td class="${rankClass(_rank.get(d.name))}" data-label="#">${rankOf(d)}</td>
           <td data-label="DRIVER">${escapeHtml(d.country)} ${escapeHtml(d.name)}</td>
           <td class="ev" data-label="ELO">${d.elo}</td>
           <td data-label="μ">${d.mu != null ? Math.round(d.mu) : '—'}</td>
@@ -8292,7 +8305,7 @@ function eloRender() {
           const statusHTML = d.inactive ? '<span style="color:#555;">INACTIVE</span>' : (d.provisional ? '<span style="color:#888;">PROVISIONAL</span>' : statusBadge(d.established));
           return `
             <tr class="${d.inactive ? 'elo-row-inactive' : ''}" onclick="toggleSlimDetail('${rowId}')">
-              <td class="${rankClass(i)}">${String(i + 1).padStart(2, '0')}</td>
+              <td class="${rankClass(_rank.get(d.name))}">${rankOf(d)}</td>
               <td>${escapeHtml(d.country)} ${escapeHtml(d.name)}</td>
               <td class="ev">${d.elo}</td>
               <td>${d.sigma != null ? Math.round(d.sigma) : '—'}</td>
