@@ -762,6 +762,10 @@ textarea.inp-std { resize:vertical; }
   .slim-table td:nth-child(3), .slim-table th:nth-child(3) {
     max-width:68px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
   }
+  /* Teamed Live Results: schmale Farbpunkt-Spalte (2) -> DRIVER/VEHICLE rutschen auf 3/4 mit denselben Limits */
+  .slim-dotcol td:nth-child(2), .slim-dotcol th:nth-child(2) { max-width:14px; width:14px; padding:5px 0 5px 6px; text-align:center; }
+  .slim-dotcol td:nth-child(3), .slim-dotcol th:nth-child(3) { max-width:80px; }
+  .slim-dotcol td:nth-child(4), .slim-dotcol th:nth-child(4) { max-width:68px; }
   .slim-detail-row td { padding:0 !important; border-bottom:1px solid #1a1a1a; }
   .slim-detail-row .slim-detail-inner, .slim-detail-row .slim-detail-label, .slim-detail-row .slim-detail-extra { display:none; }
   .slim-detail-row.open .slim-detail-inner { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; padding:10px 12px; background:#151717; }
@@ -1733,10 +1737,10 @@ textarea.inp-std { resize:vertical; }
           </div>
           <div class="elo-wrap slim-wrap">
             <div style="padding:6px 10px; font-size:10px; color:#666; letter-spacing:1px; border-bottom:1px solid #1a1a1a;">TAP A ROW FOR TIME/BASE/CR + STAGE TIMES →</div>
-            <table class="elo-table slim-table">
-              <thead><tr><th>#</th><th>DRIVER</th><th>VEHICLE</th><th>TOTAL</th></tr></thead>
+            <table class="elo-table slim-table slim-dotcol">
+              <thead><tr><th>#</th><th></th><th>DRIVER</th><th>VEHICLE</th><th>TOTAL</th></tr></thead>
               <tbody id="teamed-results-slim-tbody">
-                <tr><td colspan="4"><div class="empty"><div class="empty-title">LOADING…</div></div></td></tr>
+                <tr><td colspan="5"><div class="empty"><div class="empty-title">LOADING…</div></div></td></tr>
               </tbody>
             </table>
           </div>
@@ -7751,7 +7755,7 @@ async function _fetchAndRenderTeamedResults(eventId) {
 
   setText('teamed-results-hdr', 'RESULTS — LOADING…');
   setHTML('teamed-results-tbody', emptyRow(8, 'LOADING…'));
-  setHTML('teamed-results-slim-tbody', emptyRow(4, 'LOADING…'));
+  setHTML('teamed-results-slim-tbody', emptyRow(5, 'LOADING…'));
 
   const ev = _teamedEvents.find(e => e.id === eventId) || {};
   const rdLabel = ev.round_number ? `RD.${ev.round_number}` : '';
@@ -7796,7 +7800,7 @@ async function _fetchAndRenderTeamedResults(eventId) {
 
     if (!results.length) {
       tbody.innerHTML = emptyRow(8, 'NO RESULTS YET', 'Results appear as drivers finish the event.');
-      setHTML('teamed-results-slim-tbody', emptyRow(4, 'NO RESULTS YET', 'Results appear as drivers finish the event.'));
+      setHTML('teamed-results-slim-tbody', emptyRow(5, 'NO RESULTS YET', 'Results appear as drivers finish the event.'));
       setText('teamed-results-hdr', `${rdLabel} ${evLabel} — NO DATA`.trim());
       return;
     }
@@ -7869,12 +7873,13 @@ async function _fetchAndRenderTeamedResults(eventId) {
         return `
           <tr${ne ? ` title="${NE_TITLE}" style="opacity:.4;font-style:italic;"` : dnf ? ' style="opacity:.55"' : ''} onclick="toggleSlimDetail('${rowId}')">
             <td class="${ne ? '' : rankClass(i)}">${posStr}</td>
-            <td>${ne ? '' : dotFor(r.driver_name) + ' '}${escapeHtml(r.driver_name) || '—'}</td>
+            <td>${ne ? '' : dotFor(r.driver_name)}</td>
+            <td>${escapeHtml(r.driver_name) || '—'}</td>
             <td style="font-size:12px;color:#aaa;">${escapeHtml(r.vehicle) || '—'}</td>
             <td class="ev" style="color:var(--green);">${ne ? 'n/e' : fmtPts(r.total_points)}</td>
           </tr>
           <tr class="slim-detail-row" id="${rowId}">
-            <td colspan="4">
+            <td colspan="5">
               <div class="slim-detail-inner">
                 <div class="slim-badge"><div class="slim-badge-lbl">TIME</div><div class="slim-badge-val">${fmtStageTime(r.time) || '—'}</div></div>
                 <div class="slim-badge"><div class="slim-badge-lbl">BASE</div><div class="slim-badge-val">${r.base_points ?? '—'}</div></div>
@@ -7902,7 +7907,7 @@ async function _fetchAndRenderTeamedResults(eventId) {
   } catch (err) {
     console.error('[_fetchAndRenderTeamedResults]', err);
     setHTML('teamed-results-tbody', emptyRow(8, 'ERROR', 'Could not load results.'));
-    setHTML('teamed-results-slim-tbody', emptyRow(4, 'ERROR', 'Could not load results.'));
+    setHTML('teamed-results-slim-tbody', emptyRow(5, 'ERROR', 'Could not load results.'));
   }
 }
 
