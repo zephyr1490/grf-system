@@ -485,6 +485,7 @@ body::after {
 .led { width:6px; height:6px; border-radius:50%; }
 .lg { background:var(--green); box-shadow:0 0 3px var(--green); }
 .lr { background:var(--red); box-shadow:0 0 5px var(--red); animation:blink 1.5s infinite; }
+.lg.blink { box-shadow:0 0 5px var(--green); animation:blink 1.5s infinite; }
 .ly { background:#FFD700; box-shadow:0 0 5px #FFD700; }
 .clock-box {
   border:1px solid; border-color:var(--bd) var(--bl) var(--bl) var(--bd);
@@ -493,7 +494,7 @@ body::after {
   color:var(--green); text-shadow:0 0 5px var(--green); letter-spacing:1px;
   display:flex; align-items:center; justify-content:center; gap:8px;
 }
-#clock-date { font-size:13px; color:#3a8a50; letter-spacing:1px; }
+#clock-date { font-size:11px; color:#3a8a50; letter-spacing:1px; font-family:var(--ui-font); text-shadow:none; }
 .views-box {
   border:1px solid; border-color:var(--bd) var(--bl) var(--bl) var(--bd);
   background:rgba(0,0,0,0.2); padding:5px 10px;
@@ -615,6 +616,11 @@ textarea.inp-std { resize:vertical; }
 .faq-arrow { font-size:11px; color:#555; transition:transform .15s; }
 .faq-q-text { flex:1; }
 .faq-badge-themed {
+  background:var(--red-dark); color:var(--white); font-size:9px; font-weight:700;
+  padding:3px 7px; border-radius:3px; letter-spacing:1.5px; margin-right:8px;
+  font-family:'Oswald',sans-serif; display:inline-block; vertical-align:middle;
+}
+.faq-badge-teamed {
   background:var(--red-dark); color:var(--white); font-size:9px; font-weight:700;
   padding:3px 7px; border-radius:3px; letter-spacing:1.5px; margin-right:8px;
   font-family:'Oswald',sans-serif; display:inline-block; vertical-align:middle;
@@ -1718,10 +1724,10 @@ textarea.inp-std { resize:vertical; }
           <div class="elo-wrap full-wrap">
             <table class="elo-table">
               <thead>
-                <tr><th>#</th><th>DRIVER</th><th>VEHICLE</th><th>TIME</th><th>BASE</th><th>×CR</th><th>TOTAL</th></tr>
+                <tr><th>#</th><th style="width:14px;padding:0;"></th><th>DRIVER</th><th>VEHICLE</th><th>TIME</th><th>BASE</th><th>×CR</th><th>TOTAL</th></tr>
               </thead>
               <tbody id="teamed-results-tbody">
-                <tr><td colspan="7"><div class="empty"><div class="empty-title">LOADING…</div></div></td></tr>
+                <tr><td colspan="8"><div class="empty"><div class="empty-title">LOADING…</div></div></td></tr>
               </tbody>
             </table>
           </div>
@@ -2079,6 +2085,77 @@ textarea.inp-std { resize:vertical; }
         <div class="faq-a">
           <p>Some championships feature <b>double club</b> or <b>multiclass</b> events, where two clubs/classes run simultaneously. Drivers can choose freely which one to participate in, and are generally allowed to run in both — with points rewarded respectively.</p>
           <p>How exactly the two results interact can differ from championship to championship — sometimes only the worse of the two counts, sometimes both count fully, sometimes something else entirely. This is announced for the specific championship it applies to, same as with challenges.</p>
+        </div>
+      </div>
+
+    </div>
+
+    <div class="col-hdr" style="margin:16px 6px 0 6px;">GRF TEAMED <span class="col-hdr-right">Only applies to this club</span></div>
+    <div class="faq-box">
+
+      <div class="faq-card" onclick="faqToggle(this)">
+        <div class="faq-q"><span class="faq-q-text"><span class="faq-badge-teamed">TEAMED</span>What's the idea behind GRF Teamed?</span> <span class="faq-arrow">▶</span></div>
+        <div class="faq-a">
+          <p>GRF Teamed is a <b>team championship</b>. You race for a team of about three drivers, and what counts is the combined score of the whole team. Teams are drawn so that they are <b>equally strong on paper</b> — the rest is up to day form, car choice and consistency.</p>
+          <p>Like Themed, Teamed uses a car-balanced point system: every car has a Car Rating (CR), so a well-driven underdog car can still score big.</p>
+        </div>
+      </div>
+
+      <div class="faq-card" onclick="faqToggle(this)">
+        <div class="faq-q"><span class="faq-q-text"><span class="faq-badge-teamed">TEAMED</span>How is a championship structured?</span> <span class="faq-arrow">▶</span></div>
+        <div class="faq-a">
+          <p>A Teamed championship starts with a <b>sign-up phase</b>. After the deadline the teams are calculated and then revealed live on the Teamed page. After that, the events are driven one after another and the team standings build up.</p>
+          <p>GRF Teamed is a closed, Discord-only club. Join the <a href="https://discord.gg/global-rally-fans-817110244547100762" target="_blank" style="color:var(--discord);">GlobalRallyFans Discord</a> and befriend <b>"zephyr1490"</b> on RaceNet to gain access. Details on every step are in the <b>How It Works</b> tab of the Teamed page.</p>
+        </div>
+      </div>
+
+      <div class="faq-card" onclick="faqToggle(this)">
+        <div class="faq-q"><span class="faq-q-text"><span class="faq-badge-teamed">TEAMED</span>How do I sign up, and how are the teams formed?</span> <span class="faq-arrow">▶</span></div>
+        <div class="faq-a">
+          <p>Press <b>Sign up</b> on the Teamed page and enter your <b>4-digit PIN</b> (the same one as for the Stage Interview — ask <b>zephyr</b> if you don't have one). You can sign out or change your wish at any time until the deadline.</p>
+          <p><b>Rating:</b> teams are balanced by strength. If you already have an ELO, nothing to do. If not, set a time on the <b>3 placement Time Trial stages</b> in RaceNet before the deadline (any car) — they give you a provisional rating.</p>
+          <p><b>Wishes:</b> every player has <b>one wish</b> for a team mate. Players who pick each other (or form a chain) are set as a team, as long as the balancing allows it. Nobody sees who picked them.</p>
+          <p><b>Draw:</b> teams are calculated in advance with a fixed seed and balanced by expected points, with about 10 % difference at most. The result is shown in a live <b>team reveal</b>.</p>
+        </div>
+      </div>
+
+      <div class="faq-card" onclick="faqToggle(this)">
+        <div class="faq-q"><span class="faq-q-text"><span class="faq-badge-teamed">TEAMED</span>How are points calculated?</span> <span class="faq-arrow">▶</span></div>
+        <div class="faq-a">
+          <p>All cars from the presented class are allowed. Points for rankings (1st–30th) are the same as in Themed:</p>
+          <p style="color:var(--gray-light);font-size:12px;line-height:2;">50 – 44 – 40 – 38 – 36 – 34 – 32 – 30 – 28 – 26 – 25 – 24 – 23 – 22 – 21 – 20 – 19 – 18 – 17 – 16 – 15 – 14 – 13 – 12 – 11 – 10 – 9 – 8 – 7 – 6 (30th and following receive 6)</p>
+          <p><b>× the Car Rating (CR)</b> of your car — the CR table is published before the championship starts. <b>DNF:</b> if you can't finish the last stage of an event, it counts as DNF — worth 2 ranking points (× CR).</p>
+          <p><b>Team score:</b> the sum of the points of <b>all</b> team members. Every driver counts for their team.</p>
+          <p><b>Best N results:</b> if the championship uses a drop result (e.g. best 3 of 4 events), it is applied to every driver separately, <b>before</b> the team total is calculated.</p>
+        </div>
+      </div>
+
+      <div class="faq-card" onclick="faqToggle(this)">
+        <div class="faq-q"><span class="faq-q-text"><span class="faq-badge-teamed">TEAMED</span>How does the Loyalty Bonus work?</span> <span class="faq-arrow">▶</span></div>
+        <div class="faq-a">
+          <p>Everybody chooses their <b>own car</b> — no need to agree on one car with your team. Whoever drives the <b>same car in every event</b> earns the team a share of the loyalty bonus.</p>
+          <p>The bonus for a whole team is <b>50 points per team slot</b> (150 for a team of three), split evenly by the number of team members. Example: each loyal member of a three-person team is worth 50 points; if only two of the three stay with one car, the team gets 100. Skipping an event is fine, as long as every car you used is the same one.</p>
+        </div>
+      </div>
+
+      <div class="faq-card" onclick="faqToggle(this)">
+        <div class="faq-q"><span class="faq-q-text"><span class="faq-badge-teamed">TEAMED</span>What if I can only join some events?</span> <span class="faq-arrow">▶</span></div>
+        <div class="faq-a">
+          <p>For fairness to your team mates it is expected that you race <b>every event</b> — at most <b>one</b> event may be skipped. Please sign up only if you can make it.</p>
+        </div>
+      </div>
+
+      <div class="faq-card" onclick="faqToggle(this)">
+        <div class="faq-q"><span class="faq-q-text"><span class="faq-badge-teamed">TEAMED</span>Can I rename my team?</span> <span class="faq-arrow">▶</span></div>
+        <div class="faq-a">
+          <p>Teams start with a colour name, e.g. <b>Team Pink</b>. Press <b>Show team</b> on the Teamed page, enter your PIN and any member can give the team a new name (2–24 characters) until the <b>first event ends</b>. Two teams can't share a name.</p>
+        </div>
+      </div>
+
+      <div class="faq-card" onclick="faqToggle(this)">
+        <div class="faq-q"><span class="faq-q-text"><span class="faq-badge-teamed">TEAMED</span>What about multiclass events and Car Ratings?</span> <span class="faq-arrow">▶</span></div>
+        <div class="faq-a">
+          <p>Car Ratings are published before the championship and valid for that championship only. If a championship runs <b>two classes at once</b>, you can drive one or both — which of your runs counts is announced in the <b>Rules</b> tab. A run that doesn't count stays in the list in grey. Your <b>loyalty car</b> is set at your first event.</p>
         </div>
       </div>
 
@@ -3878,9 +3955,8 @@ async function loadStatusBar() {
     const liveCount = clubs.filter(c => c.status === 'active').length;
     setText('sb-live-text', `${liveCount} of ${clubs.length} clubs live`);
     const liveLed = $('sb-live-led');
-    // Rot-blinkend für "live" (dieselbe Farbkonvention wie das LIVE-Badge
-    // oben rechts im Titelbalken), ruhiges Grün wenn gerade nichts läuft.
-    if (liveLed) liveLed.className = 'led ' + (liveCount > 0 ? 'lr' : 'lg');
+    // Grün: blinkend wenn mindestens ein Club live ist, ruhig wenn nichts läuft.
+    if (liveLed) liveLed.className = 'led lg' + (liveCount > 0 ? ' blink' : '');
   } catch (err) {
     console.error('[loadStatusBar clubs]', err);
     setText('sb-live-text', '— clubs live');
@@ -7655,12 +7731,26 @@ async function selectTeamedEvent(eventId, el) {
   await _fetchAndRenderTeamedResults(eventId);
 }
 
+/** Fahrer -> {color, team} der aktuellen Teamed-Championship (Farbpunkt in Live Results). Pro Championship gemerkt. */
+let _teamedColorCache = { id: null, map: {} };
+async function _teamedColorMap() {
+  if (!_teamedChampId) return {};
+  if (_teamedColorCache.id === _teamedChampId) return _teamedColorCache.map;
+  const map = {};
+  try {
+    const teams = await sb('teams', `championship_id=eq.${_teamedChampId}&select=name,color,team_members(driver_name)`);
+    teams.forEach(t => (t.team_members || []).forEach(m => { map[m.driver_name] = { color: t.color || '#c0392b', team: t.name }; }));
+    if (teams.length) _teamedColorCache = { id: _teamedChampId, map };
+  } catch (e) { /* Punkt ist nur Zusatzinfo */ }
+  return map;
+}
+
 /** Lädt event_results für ein Event, rendert Tabelle + Event-Info-Panel. */
 async function _fetchAndRenderTeamedResults(eventId) {
   if (!eventId) return;
 
   setText('teamed-results-hdr', 'RESULTS — LOADING…');
-  setHTML('teamed-results-tbody', emptyRow(7, 'LOADING…'));
+  setHTML('teamed-results-tbody', emptyRow(8, 'LOADING…'));
   setHTML('teamed-results-slim-tbody', emptyRow(4, 'LOADING…'));
 
   const ev = _teamedEvents.find(e => e.id === eventId) || {};
@@ -7687,11 +7777,13 @@ async function _fetchAndRenderTeamedResults(eventId) {
   }
 
   try {
-    const [resultsRaw, stages, stageResults] = await Promise.all([
+    const [resultsRaw, stages, stageResults, teamColors] = await Promise.all([
       sb('event_results',  `select=*&event_id=eq.${eventId}&order=is_dnf.asc,position.asc`),
       sb('stages',         `select=id,name,stage_number,distance_km&event_id=eq.${eventId}&order=stage_number.asc`),
       sb('stage_results',  `select=driver_name,stage_id,time_str,stage_position,is_dnf&event_id=eq.${eventId}`),
+      _teamedColorMap(),
     ]);
+    const dotFor = n => { const c = teamColors[n]; return c ? `<span title="${escapeHtml(c.team)}" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${escapeHtml(c.color)};"></span>` : ''; };
 
     // Nicht angemeldete Fahrer (ineligible): ganz unten, ohne Platz und Punkte
     const results = resultsRaw.filter(r => !r.ineligible).concat(resultsRaw.filter(r => r.ineligible));
@@ -7703,7 +7795,7 @@ async function _fetchAndRenderTeamedResults(eventId) {
     if (!tbody) return;
 
     if (!results.length) {
-      tbody.innerHTML = emptyRow(7, 'NO RESULTS YET', 'Results appear as drivers finish the event.');
+      tbody.innerHTML = emptyRow(8, 'NO RESULTS YET', 'Results appear as drivers finish the event.');
       setHTML('teamed-results-slim-tbody', emptyRow(4, 'NO RESULTS YET', 'Results appear as drivers finish the event.'));
       setText('teamed-results-hdr', `${rdLabel} ${evLabel} — NO DATA`.trim());
       return;
@@ -7737,7 +7829,7 @@ async function _fetchAndRenderTeamedResults(eventId) {
         stageRow = `
           <tr id="${rowId}" style="display:none;background:#0a0a0a;">
             <td></td>
-            <td colspan="${6 + stages.length}" style="padding:4px 8px;">
+            <td colspan="${7 + stages.length}" style="padding:4px 8px;">
               <table style="width:100%;border-collapse:collapse;font-size:12px;">
                 <tr>${hdrs}</tr>
                 <tr>${cells}</tr>
@@ -7749,6 +7841,7 @@ async function _fetchAndRenderTeamedResults(eventId) {
       return `
         <tr${ne ? ` title="${NE_TITLE}"` : ''} style="cursor:pointer;${ne ? 'opacity:.4;font-style:italic;' : dnf ? 'opacity:.55;' : ''}" onclick="toggleStageRow('${rowId}')">
           <td class="${ne ? '' : rankClass(i)}" data-label="#">${posStr}</td>
+          <td style="width:14px;padding:0 0 0 4px;text-align:center;">${ne ? '' : dotFor(r.driver_name)}</td>
           <td data-label="DRIVER">${escapeHtml(r.driver_name) || '—'}</td>
           <td style="font-size:12px;color:#aaa;" data-label="VEHICLE">${escapeHtml(r.vehicle) || '—'}</td>
           <td data-label="TIME">${fmtStageTime(r.time) || '—'}</td>
@@ -7776,7 +7869,7 @@ async function _fetchAndRenderTeamedResults(eventId) {
         return `
           <tr${ne ? ` title="${NE_TITLE}" style="opacity:.4;font-style:italic;"` : dnf ? ' style="opacity:.55"' : ''} onclick="toggleSlimDetail('${rowId}')">
             <td class="${ne ? '' : rankClass(i)}">${posStr}</td>
-            <td>${escapeHtml(r.driver_name) || '—'}</td>
+            <td>${ne ? '' : dotFor(r.driver_name) + ' '}${escapeHtml(r.driver_name) || '—'}</td>
             <td style="font-size:12px;color:#aaa;">${escapeHtml(r.vehicle) || '—'}</td>
             <td class="ev" style="color:var(--green);">${ne ? 'n/e' : fmtPts(r.total_points)}</td>
           </tr>
@@ -7808,7 +7901,7 @@ async function _fetchAndRenderTeamedResults(eventId) {
 
   } catch (err) {
     console.error('[_fetchAndRenderTeamedResults]', err);
-    setHTML('teamed-results-tbody', emptyRow(7, 'ERROR', 'Could not load results.'));
+    setHTML('teamed-results-tbody', emptyRow(8, 'ERROR', 'Could not load results.'));
     setHTML('teamed-results-slim-tbody', emptyRow(4, 'ERROR', 'Could not load results.'));
   }
 }
@@ -7900,6 +7993,11 @@ async function loadTeamedStandings() {
       return;
     }
 
+    const memberLbl = n => {
+      const v = driverMap[n] ? driverMap[n].vehicles : null;
+      if (!v || !v.size) return n;
+      return `${n} (${v.size === 1 ? [...v][0] : v.size + ' cars'})`;
+    };
     const memberToTeam = {};
     teams.forEach(t => (t.team_members || []).forEach(m => { memberToTeam[m.driver_name] = t.id; }));
 
@@ -7958,7 +8056,7 @@ async function loadTeamedStandings() {
     const tbody = $('teamed-standings-tbody');
     if (tbody) {
       tbody.innerHTML = rows.map((t, i) => {
-        const membersStr = t.members.join(', ');
+        const membersStr = t.members.map(memberLbl).join(', ');
         const loyal = _teamLoyaltyHtml(t);
 
         const roundCells = evOrder.map(evId => {
@@ -7988,7 +8086,7 @@ async function loadTeamedStandings() {
     const slimTbody = $('teamed-standings-slim-tbody');
     if (slimTbody) {
       slimTbody.innerHTML = rows.map((t, i) => {
-        const membersStr = t.members.join(', ');
+        const membersStr = t.members.map(memberLbl).join(', ');
         const loyal = _teamLoyaltyHtml(t);
         const rowId = `teamed-standings-slim-${i}`;
 
