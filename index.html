@@ -216,6 +216,9 @@ body::after {
   font-family:var(--ui-font); font-size:12px; padding:5px 8px; outline:none; max-width:100%;
 }
 .elo-filter-bar select.picked { border-color:var(--red); color:var(--white); }
+.st-view-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:2px 0 8px; font-size:12px; color:#999; }
+.st-view-row select { background:#252729; border:1px solid #333; color:var(--gray-light); font-family:var(--ui-font); font-size:12px; padding:5px 8px; outline:none; }
+.st-view-row select.picked { border-color:var(--red); color:var(--white); }
 .elo-search-row {
   display:flex; align-items:center; gap:6px; background:var(--gray-dark);
   padding:8px 12px; border-bottom:2px solid var(--gray-dark);
@@ -1190,6 +1193,7 @@ textarea.inp-std { resize:vertical; }
             <div class="col-hdr" style="margin-bottom:6px;" id="cd-standings-scored-hdr">CHAMPIONSHIP STANDINGS — LOADING…
               <span class="col-hdr-right" id="cd-standings-scored-hdr-right"></span>
             </div>
+        <div class="st-view-row" id="club-st-view" style="display:none;"></div>
           </div>
           <div class="standings-wrap full-wrap">
             <table class="standings-table">
@@ -1313,6 +1317,7 @@ textarea.inp-std { resize:vertical; }
         <div class="col-hdr" style="margin-bottom:6px;" id="standings-hdr">CHAMPIONSHIP STANDINGS — LOADING…
           <span class="col-hdr-right" id="standings-hdr-right"></span>
         </div>
+        <div class="st-view-row" id="themed-st-view" style="display:none;"></div>
       </div>
       <div class="standings-wrap full-wrap">
         <table class="standings-table">
@@ -1747,6 +1752,7 @@ textarea.inp-std { resize:vertical; }
         <div class="col-hdr" style="margin-bottom:6px;" id="teamed-standings-hdr">CHAMPIONSHIP STANDINGS — LOADING…
           <span class="col-hdr-right" id="teamed-standings-hdr-right"></span>
         </div>
+        <div class="st-view-row" id="teamed-st-view" style="display:none;"></div>
       </div>
       <div class="standings-wrap full-wrap">
         <table class="standings-table">
@@ -4488,12 +4494,16 @@ async function loadScoredClubStandings(clubId, scoring) {
   setHTML('cd-standings-scored-slim-tbody', '<tr><td colspan="4"><div class="empty"><div class="empty-title">LOADING…</div></div></td></tr>');
 
   try {
-    const evs = await sb('events', `select=id,round_number,location,name&championship_id=eq.${championshipId}&order=round_number.asc`);
+    const evsAll = await sb('events', `select=id,round_number,location,name&championship_id=eq.${championshipId}&order=round_number.asc`);
+    const evs = stScopeEvents('club', evsAll);
     const evOrder = evs.map(e => e.id);
 
-    const results = await sb('event_results',
+    const resultsAll = await sb('event_results',
       `select=driver_name,vehicle,total_points,event_id,is_dnf&championship_id=eq.${championshipId}&order=event_id.asc`
     );
+
+    stRenderView('club', evsAll, resultsAll, () => loadScoredClubStandings(clubId, scoring));
+    const results = stScopeResults(resultsAll, evs);
 
     if (!results.length) {
       setHTML('cd-standings-scored-tbody', '<tr><td colspan="4"><div class="empty"><div class="empty-title">NO STANDINGS DATA</div></div></td></tr>');
@@ -4529,7 +4539,7 @@ async function loadScoredClubStandings(clubId, scoring) {
 
     const sorted = Object.values(driverMap).sort((a, b) => b.total - a.total);
 
-    setText('cd-standings-scored-hdr', `${champMeta[0]?.name || 'CHAMPIONSHIP'} — STANDINGS`);
+    setText('cd-standings-scored-hdr', `${champMeta[0]?.name || 'CHAMPIONSHIP'} — STANDINGS${stTitleSuffix('club')}`);
     setText('cd-standings-scored-hdr-right', `${evOrder.length} ROUNDS`);
 
     const theadRow = $('cd-standings-scored-thead-row');
@@ -6702,6 +6712,34 @@ async function adminDeleteWebhook(clubId) {
 /**
  * Championship Standings — gefiltert nach _themedChampId, sortiert nach round_number.
  */
+// ── Standings-Ansicht pro Event: "Live" (alle Runden, Standard) oder "After Rd.N" (kumuliert bis Runde N) ──
+// Die Daten sind ohnehin schon geladen -> der Filter rechnet nur um, kein zusätzlicher Abruf.
+const _stUpTo = { themed: null, teamed: null, club: null };   // null = Live
+
+function stScopeEvents(p, evsAll) {
+  const cut = _stUpTo[p];
+  return cut == null ? evsAll : evsAll.filter(e => (e.round_number || 0) <= cut);
+}
+function stScopeResults(resultsAll, evs) {
+  const ids = new Set(evs.map(e => e.id));
+  return resultsAll.filter(r => ids.has(r.event_id));
+}
+/** Dropdown füllen (nur Runden mit Ergebnissen) und ggf. auf Live zurückfallen. */
+function stRenderView(p, evsAll, resultsAll, reload) {
+  const el = $(p + '-st-view'); if (!el) return;
+  const withData = new Set(resultsAll.filter(r => !r.is_invalid).map(r => r.event_id));
+  const rounds = evsAll.filter(e => withData.has(e.id)).map(e => e.round_number).filter(Boolean).sort((a, b) => a - b);
+  if (_stUpTo[p] != null && !rounds.includes(_stUpTo[p])) _stUpTo[p] = null;
+  if (rounds.length < 2) { el.style.display = 'none'; _stUpTo[p] = null; return; }   // nichts zu filtern
+  el.style.display = '';
+  el.innerHTML = `<span>VIEW:</span><select class="${_stUpTo[p] != null ? 'picked' : ''}">`
+    + `<option value="">Live — all rounds</option>`
+    + rounds.map(n => `<option value="${n}"${_stUpTo[p] === n ? ' selected' : ''}>After Rd.${n} (cumulative)</option>`).join('')
+    + `</select>`;
+  el.querySelector('select').onchange = e => { _stUpTo[p] = e.target.value ? parseInt(e.target.value, 10) : null; reload(); };
+}
+function stTitleSuffix(p) { return _stUpTo[p] != null ? ` — AFTER RD.${_stUpTo[p]}` : ''; }
+
 async function loadStandings() {
   setHTML('standings-tbody', emptyRow(10, 'LOADING…'));
   setHTML('standings-slim-tbody', emptyRow(5, 'LOADING…'));
@@ -6713,17 +6751,21 @@ async function loadStandings() {
 
   try {
     // Alle Events dieser Championship (round_number-sortiert, schon im Cache)
-    const evs = _themedEvents.length
+    const evsAll = _themedEvents.length
       ? _themedEvents
       : await sb('events', `select=id,round_number,location,name&championship_id=eq.${_themedChampId}&order=round_number.asc`);
 
+    const evs = stScopeEvents('themed', evsAll);
     const evOrder = evs.map(e => e.id); // Round-Reihenfolge
 
     // Alle Event-Results dieser Championship
-    const results = await sb(
+    const resultsAll = await sb(
       'event_results',
       `select=driver_name,vehicle,total_points,event_id,is_dnf,is_invalid&championship_id=eq.${_themedChampId}&order=event_id.asc`
     );
+
+    stRenderView('themed', evsAll, resultsAll, () => loadStandings());
+    const results = stScopeResults(resultsAll, evs);
 
     if (!results.length) {
       setHTML('standings-tbody', emptyRow(10, 'NO STANDINGS DATA', 'Standings appear after the first event.'));
@@ -6830,7 +6872,7 @@ async function loadStandings() {
     // Header
     const champs = await sb('championships', `select=name,season_number&id=eq.${_themedChampId}&limit=1`);
     const champName = champs[0]?.name || 'CHAMPIONSHIP';
-    setText('standings-hdr', `${champName} — STANDINGS`);
+    setText('standings-hdr', `${champName} — STANDINGS${stTitleSuffix('themed')}`);
     setText('standings-hdr-right', `${evOrder.length} ROUNDS`);
 
     // Tabellen-Header dynamisch bauen (eine Spalte pro Runde) — nur in der
@@ -7596,10 +7638,11 @@ async function loadTeamedStandings() {
   }
 
   try {
-    const evs = _teamedEvents.length
+    const evsAll = _teamedEvents.length
       ? _teamedEvents
       : await sb('events', `select=id,round_number,location,name&championship_id=eq.${_teamedChampId}&order=round_number.asc`);
 
+    const evs = stScopeEvents('teamed', evsAll);
     const evOrder = evs.map(e => e.id);
 
     const resultsAll = await sb(
@@ -7608,7 +7651,8 @@ async function loadTeamedStandings() {
     );
 
     // Nicht zaehlende Zeilen (nicht angemeldet / Doppelstarter) fliessen nirgends ein
-    const results = resultsAll.filter(r => !r.is_invalid);
+    stRenderView('teamed', evsAll, resultsAll, () => loadTeamedStandings());
+    const results = stScopeResults(resultsAll, evs).filter(r => !r.is_invalid);
 
     if (!results.length) {
       setHTML('teamed-standings-tbody', emptyRow(10, 'NO STANDINGS DATA', 'Standings appear after the first event.'));
@@ -7705,7 +7749,7 @@ async function loadTeamedStandings() {
 
     const champs = await sb('championships', `select=name,season_number&id=eq.${_teamedChampId}&limit=1`);
     const champName = champs[0]?.name || 'CHAMPIONSHIP';
-    setText('teamed-standings-hdr', `${champName} — TEAM STANDINGS`);
+    setText('teamed-standings-hdr', `${champName} — TEAM STANDINGS${stTitleSuffix('teamed')}`);
     setText('teamed-standings-hdr-right', `${evOrder.length} ROUNDS`);
 
     const theadRow = document.querySelector('#tab-teamed-standings .full-wrap table thead tr');
