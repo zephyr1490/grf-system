@@ -55,6 +55,8 @@ Usage:
 import sys
 import os
 import time
+import json
+import hashlib
 import requests
 from datetime import datetime, timezone
 from urllib.parse import quote
@@ -530,20 +532,70 @@ class SupabaseClient:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+#  CHANGE DETECTION (16.12.2026, Supabase Log Ingestion: jeder Request = Log-Zeile)
+# ─────────────────────────────────────────────────────────────────────────────
+#  events.sync_state (jsonb, s. sync_state.sql) merkt sich pro Event, was zuletzt
+#  VOLLSTAENDIG geschrieben wurde:
+#    ctx    Hash ueber CR, Anmeldeliste, Punktesystem   -> anders = Event komplett neu
+#    status RaceNet-Status beim letzten Schreiben       -> anders = Event komplett neu
+#    meta   {stage_id: Hash der Stage-Metadaten}        -> nur geaenderte Stages upserten
+#    lb     {leaderboard_id: Hash der Zeiten}           -> nur geaenderte Stages neu schreiben
+#    done   Event ist fertig UND final geschrieben      -> ab dann Skip
+#    elig   Hash der Anmeldeliste (fuer fertige Events)
+#    merge  Hash des letzten erfolgreichen Multiclass-Merges (nur Haupt-Event)
+#  Der State wird erst NACH allen Writes gespeichert. Bricht etwas ab, laeuft es beim
+#  naechsten Mal nochmal. Event von Hand neu erzwingen: sync_state auf '{"lb":{}}' setzen
+#  (NULL reicht NICHT, ein fertiges Event mit Ergebnissen wuerde nur wieder als done markiert).
+
+def _hash(obj) -> str:
+    return hashlib.sha1(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _elig_hash(eligible) -> str:
+    return _hash(sorted(eligible) if eligible else None)
+
+
+def _entries_hash(entries: list) -> str:
+    return _hash([[e.get("displayName"), e.get("ssid"), e.get("vehicle"), e.get("time"), e.get("platform")]
+                  for e in entries])
+
+
+def _is_future(start_date) -> bool:
+    return bool(start_date) and str(start_date)[:10] > datetime.now(timezone.utc).date().isoformat()
+
+
+def _save_state(db, ev_id: str, state: dict) -> None:
+    db.patch("events", f"id=eq.{ev_id}", {"sync_state": state})
+
+
+def _load_event_states(db, champ_id: str):
+    """{event_id: Zeile inkl. sync_state} mit EINEM Request. None = Spalte fehlt / nicht lesbar
+    -> alles laeuft wie frueher, ohne Change Detection."""
+    try:
+        rows = db.select_all("events", f"championship_id=eq.{champ_id}"
+                             "&select=id,championship_id,club_id,name,location,round_number,start_date,end_date,status,sync_state")
+        return {r["id"]: r for r in rows}
+    except Exception as ex:
+        log(f"    ⚠ sync_state nicht lesbar ({ex}) — sync_state.sql ausgefuehrt? Sync laeuft ohne Change Detection")
+        return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 #  LOAD SINGLE STAGE LEADERBOARD
 # ─────────────────────────────────────────────────────────────────────────────
 
-def load_stage_leaderboard(client, club_id: str, lb_id: str) -> list[dict]:
+def load_stage_leaderboard(client, club_id: str, lb_id: str) -> list[dict] | None:
     """
     Load all entries for one stage leaderboard from RaceNet.
-    Returns list of raw entry dicts.
+    Returns list of raw entry dicts — or None if the request FAILED. Never treat a failure
+    as "no entries": the event would be scored without that stage.
     """
     try:
         entries = client.get_event_leaderboard(club_id, lb_id, max_results=500)
         return entries or []
     except Exception as ex:
         log(f"        ⚠ Leaderboard {lb_id} failed: {ex}")
-        return []
+        return None
 
 
 def load_stage_leaderboards_adaptive(
@@ -735,8 +787,10 @@ def _write_ineligible_rows(db: SupabaseClient, ev_id: str, championship_id: str,
         db.delete("event_results", f"event_id=eq.{ev_id}&ineligible=eq.true")
         for b in range(0, len(rows), 50):
             db.upsert("event_results", rows[b:b + 50], on_conflict="id")
+        return True
     except Exception as e:
         log(f"      ⚠ Privateer-Zeilen nicht geschrieben (SQL ineligible_drivers.sql ausgefuehrt?): {e}")
+        return False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -748,7 +802,13 @@ def sync_event(db: SupabaseClient, client,
                championship_id: str, car_ratings: dict,
                round_number: int = 0,
                test: bool = False,
-               eligible=None) -> bool:
+               eligible=None,
+               prev: dict | None = None,
+               ctx: str | None = None,
+               mc_main: bool = False) -> bool:
+    """prev = bisheriger events.sync_state (None = Change Detection aus)."""
+    smart = prev is not None and not test
+    prev  = prev or {}
 
     ev_settings = event.get("eventSettings") or {}
     ev_id       = event.get("id")
@@ -763,7 +823,7 @@ def sync_event(db: SupabaseClient, client,
     if not stages:
         log("      ℹ No stages in this event.")
         # Still write event metadata
-        if not test:
+        if not test and not smart:
             db.upsert("events", {
                 "id": ev_id, "championship_id": championship_id,
                 "club_id": club_id, "name": ev_name, "location": ev_location,
@@ -775,7 +835,7 @@ def sync_event(db: SupabaseClient, client,
     log(f"      Loading {len(stages)} stage(s)...")
 
     # ── 1. Write event metadata ───────────────────────────────────────────────
-    if not test:
+    if not test and not smart:   # smart: macht sync_championship() gebuendelt
         db.upsert("events", {
             "id": ev_id, "championship_id": championship_id,
             "club_id": club_id, "name": ev_name, "location": ev_location,
@@ -791,6 +851,7 @@ def sync_event(db: SupabaseClient, client,
     # sequenziell — keine RaceNet-Calls hier) + Liste der zu holenden
     # Leaderboards für Phase B sammeln.
     stage_specs = []  # (i, stage, lb_id) — nur Stages MIT leaderboardID
+    meta_hashes: dict = {}
     for i, stage in enumerate(stages, start=1):
         lb_id      = stage.get("leaderboardID")
         stage_id   = stage.get("id") or lb_id or f"{ev_id}_s{i}"
@@ -801,18 +862,20 @@ def sync_event(db: SupabaseClient, client,
             stage_data.append((stage, []))
             continue
 
-        if not test:
-            db.upsert("stages", {
-                "id":              stage_id,
-                "event_id":        ev_id,
-                "championship_id": championship_id,
-                "club_id":         club_id,
-                "name":            stage_name,
-                "stage_number":    i,
-                "leaderboard_id":  lb_id,
-                "status":          stage.get("status", 0),
-                **_stage_route_fields(stage),
-            }, on_conflict="id")
+        stage_row = {
+            "id":              stage_id,
+            "event_id":        ev_id,
+            "championship_id": championship_id,
+            "club_id":         club_id,
+            "name":            stage_name,
+            "stage_number":    i,
+            "leaderboard_id":  lb_id,
+            "status":          stage.get("status", 0),
+            **_stage_route_fields(stage),
+        }
+        meta_hashes[stage_id] = _hash(stage_row)
+        if not test and (not smart or (prev.get("meta") or {}).get(stage_id) != meta_hashes[stage_id]):
+            db.upsert("stages", stage_row, on_conflict="id")
 
         stage_specs.append((i, stage, lb_id))
 
@@ -825,6 +888,32 @@ def sync_event(db: SupabaseClient, client,
         load_stage_leaderboards_adaptive(client, club_id, stage_specs)
         if stage_specs else {}
     )
+
+    failed = [lb for lb, ents in leaderboards.items() if ents is None]
+    if failed:
+        log(f"      ⛔ {len(failed)} Leaderboard(s) nicht geladen — Event bleibt unveraendert, neuer Versuch beim naechsten Lauf")
+        return False
+
+    lb_hashes = {lb: _entries_hash(ents) for lb, ents in leaderboards.items()}
+    prev_lb   = prev.get("lb") or {}
+    full = (not smart or "lb" not in prev or prev.get("ctx") != ctx or prev.get("status") != ev_status
+            or set(prev_lb) != set(lb_hashes))
+    changed_lbs = {lb for lb, h in lb_hashes.items() if full or prev_lb.get(lb) != h}
+    if mc_main and changed_lbs:      # Merge hat die Stages umgeschrieben -> Haupt-Event immer als Ganzes
+        full, changed_lbs = True, set(lb_hashes)
+    new_state = {"ctx": ctx, "status": ev_status, "meta": meta_hashes, "lb": lb_hashes,
+                 "done": ev_status == 2, "elig": _elig_hash(eligible)}
+
+    if smart and not full and not changed_lbs:
+        log("      = keine Aenderungen")
+        if prev.get("meta") != meta_hashes:
+            _save_state(db, ev_id, {**prev, "meta": meta_hashes})
+        return False
+
+    finish_ok = True
+    def _finish():
+        if smart and finish_ok:
+            _save_state(db, ev_id, new_state)
 
     # Phase B2: Nicht angemeldete Fahrer (nur Championships mit Anmeldeliste, s. _eligible_names) sind PRIVATEERS.
     # Sie werden vor JEDER Team-Berechnung entfernt: kein Platz im Team-Feld, keine Team-Punkte, niemand rutscht
@@ -875,7 +964,7 @@ def sync_event(db: SupabaseClient, client,
 
         # Write stage results (Team-Feld; Privateers mit stage_position 0, damit sie in keiner Stage-Statistik zaehlen)
         priv_here = priv_entries.get(lb_id, [])
-        if not test and (entries or priv_here):
+        if not test and (entries or priv_here) and lb_id in changed_lbs:
             stage_rows = []
             for rank, entry in enumerate(entries, start=1):
                 t_str = entry.get("time", "")
@@ -906,10 +995,7 @@ def sync_event(db: SupabaseClient, client,
                     "platform": str(entry.get("platform", "")),
                 })
 
-            try:
-                db.delete("stage_results", f"stage_id=eq.{stage_id}")
-            except Exception:
-                pass
+            db.delete("stage_results", f"stage_id=eq.{stage_id}")
             for batch_start in range(0, len(stage_rows), 50):
                 db.upsert("stage_results",
                           stage_rows[batch_start:batch_start+50],
@@ -933,7 +1019,8 @@ def sync_event(db: SupabaseClient, client,
     if not driver_info:
         log("      ℹ No drivers found across all stages.")
         if priv_entries and not test:
-            _write_ineligible_rows(db, ev_id, championship_id, _priv_rows())
+            finish_ok = _write_ineligible_rows(db, ev_id, championship_id, _priv_rows())
+        _finish()
         return False
 
     # Sum times per driver; DNF/Finisher decided ONLY by the driver's status
@@ -1128,17 +1215,14 @@ def sync_event(db: SupabaseClient, client,
 
     # ── 4. Write event results ────────────────────────────────────────────────
     if not test and event_rows:
-        try:
-            db.delete("event_results", f"event_id=eq.{ev_id}")
-        except Exception:
-            pass
+        db.delete("event_results", f"event_id=eq.{ev_id}")
         for batch_start in range(0, len(event_rows), 50):
             db.upsert("event_results",
                       event_rows[batch_start:batch_start+50],
                       on_conflict="id")
             time.sleep(0.1)
     if priv_entries and not test:
-        _write_ineligible_rows(db, ev_id, championship_id, _priv_rows())
+        finish_ok = _write_ineligible_rows(db, ev_id, championship_id, _priv_rows())
 
     # ── 5. Ensure drivers exist in drivers table ──────────────────────────────
     # Egress-Fix (Session 10): statt der KOMPLETTEN drivers-Tabelle (2200+
@@ -1214,8 +1298,10 @@ def sync_event(db: SupabaseClient, client,
             if skipped:
                 log(f"      ⚠ Stats: {skipped} driver name(s) not in drivers table, skipped")
         except Exception as e:
+            finish_ok = False
             log(f"      ⚠ Stats update failed: {e}")
 
+    _finish()
     return True
 
 
@@ -1393,9 +1479,35 @@ def sync_championship(db: SupabaseClient, client,
     if eligible:
         log(f"    ✋ Nur angemeldete Fahrer werden gewertet ({len(eligible)} auf der Liste)")
 
+    states = None if (test or force_stage_reload) else _load_event_states(db, champ_id)
+    ctx = None
+    if states is not None:
+        ctx = _hash([car_ratings, _elig_hash(eligible), CUSTOM_SCORING.get(champ_id)])
+        # Event-Metadaten: nur was neu oder anders ist, alles in einem Request
+        changed_meta = []
+        for rn, ev in enumerate(events, start=1):
+            es = ev.get("eventSettings") or {}
+            sd, ed = extract_dates(ev)
+            row = {"id": ev.get("id"), "championship_id": champ_id, "club_id": club_id,
+                   "name": es.get("name") or ev.get("id"),
+                   "location": es.get("location") or es.get("locationName") or "",
+                   "round_number": rn, "start_date": sd, "end_date": ed, "status": ev.get("status", 0)}
+            old = states.get(row["id"])
+            def _norm(k, v):
+                if v is None: return None
+                return str(v)[:10] if k in ("start_date", "end_date") else str(v)
+            if old is None or any(_norm(k, old.get(k)) != _norm(k, v) for k, v in row.items()):
+                changed_meta.append(row)
+        if changed_meta:
+            db.upsert("events", changed_meta, on_conflict="id")
+    mc_main = bool(states) and any((r.get("sync_state") or {}).get("merge") for r in states.values())
+
     for round_num, event in enumerate(events, start=1):
         ev_id   = event.get("id")
         ev_name = (event.get("eventSettings") or {}).get("name") or ev_id
+        prev = None
+        if states is not None:
+            prev = (states.get(ev_id) or {}).get("sync_state") or {}
 
         # ── Always backfill event metadata, regardless of skip decision below.
         # This is a single cheap Supabase upsert — NOT a RaceNet stage call —
@@ -1406,7 +1518,7 @@ def sync_championship(db: SupabaseClient, client,
         ev_location_bf = ev_settings_bf.get("location") or ev_settings_bf.get("locationName") or ""
         ev_start_bf, ev_end_bf = extract_dates(event)
 
-        if not test:
+        if not test and states is None:
             db.upsert("events", {
                 "id": ev_id, "championship_id": champ_id,
                 "club_id": club_id, "name": ev_name, "location": ev_location_bf,
@@ -1427,8 +1539,28 @@ def sync_championship(db: SupabaseClient, client,
         # "📊 Synced: X | Skipped: Y"-Zusammenfassung am Ende. Der Date-Log
         # bleibt nur für tatsächlich verarbeitete Events (aktiv/neu/force-reload).
         if not force_stage_reload:
-            has_stage_results = db.exists("stage_results", f"event_id=eq.{ev_id}")
             ev_status = event.get("status", 0)
+            if prev:
+                # Fertig und final geschrieben, Anmeldeliste unveraendert: kein einziger Request
+                if prev.get("done") and ev_status in (0, 2) and prev.get("elig") == _elig_hash(eligible):
+                    skipped += 1
+                    continue
+                # Liegt in der Zukunft und Stages sind unveraendert: auch kein Request (auch nicht an RaceNet)
+                if ev_status == 0 and _is_future(ev_start_bf) and "lb" in prev:
+                    cur = {}
+                    for i, st_ in enumerate(event.get("stages") or [], start=1):
+                        lb_ = st_.get("leaderboardID")
+                        if not lb_: continue
+                        sid_ = st_.get("id") or lb_
+                        cur[sid_] = _hash({"id": sid_, "event_id": ev_id, "championship_id": champ_id, "club_id": club_id,
+                                           "name": st_.get("name") or f"Stage {i}", "stage_number": i, "leaderboard_id": lb_,
+                                           "status": st_.get("status", 0), **_stage_route_fields(st_)})
+                    if cur == prev.get("meta"):
+                        skipped += 1
+                        continue
+            # Events mit sync_state entscheiden ueber den State, nicht ueber "gibt es stage_results"
+            tracked = bool(prev) and "lb" in prev
+            has_stage_results = False if tracked else db.exists("stage_results", f"event_id=eq.{ev_id}")
 
             # Completed with data: skip stage-level reload (dates already backfilled above)
             # Ausnahme: passen die gespeicherten Ergebnisse nicht zur Anmeldeliste (z.B. Nicht-Angemeldeter
@@ -1437,11 +1569,10 @@ def sync_championship(db: SupabaseClient, client,
                 and _event_has_ineligible(db, ev_id, eligible)
             if stale:
                 log(f"      ♻ Rd.{round_num}: Ergebnisse passen nicht zur Anmeldeliste — neu berechnen")
-            if ev_status == 2 and has_stage_results and not stale:
-                skipped += 1
-                continue
-            # Status==0 with data already: skip (past championship events)
-            elif ev_status == 0 and has_stage_results and not stale:
+            if ev_status in (0, 2) and has_stage_results and not stale:
+                # schon vor der Change Detection fertig: einmal markieren, danach kostet es nichts mehr
+                if states is not None:
+                    _save_state(db, ev_id, {"done": True, "elig": _elig_hash(eligible)})
                 skipped += 1
                 continue
 
@@ -1456,14 +1587,18 @@ def sync_championship(db: SupabaseClient, client,
             log(f"      📅 Rd.{round_num} dates: {ev_start_bf or '?'} → {ev_end_bf or '?'}")
 
         ok = sync_event(db, client, club_id, event,
-                        champ_id, car_ratings, round_number=round_num, test=test, eligible=eligible)
+                        champ_id, car_ratings, round_number=round_num, test=test, eligible=eligible,
+                        prev=prev, ctx=ctx, mc_main=mc_main)
         if ok:
             synced += 1
         time.sleep(0.5)
 
     log(f"    📊 Synced: {synced} | Skipped: {skipped}")
 
-    sync_championship_standings(db, client, club_id, champ_id, test=test)
+    # Multiclass-Hauptchampionship: Standings kommen aus dem Merge. RaceNets Einzel-Club-Stand
+    # darf sie nicht ueberschreiben, weil der Merge jetzt nicht mehr in jedem Lauf laeuft.
+    if not mc_main:
+        sync_championship_standings(db, client, club_id, champ_id, test=test)
 
     return synced
 
@@ -2016,6 +2151,13 @@ def sync_multiclass(db: "SupabaseClient", test: bool = False, remerge_all: bool 
         log(f"\n🔀 Multiclass: {main['id']} + {len(partners)} Partner ({', '.join(partners)}), Regel={rule}")
 
         ev_cols = "select=id,championship_id,round_number,status,location,start_date"
+        track = not test
+        if track:
+            try:
+                db.select("events", "select=sync_state&limit=1")
+                ev_cols += ",sync_state"
+            except Exception:
+                track = False
         main_evs = db.select_all("events", f"championship_id=eq.{main['id']}&{ev_cols}&order=round_number.asc")
         partner_evs_by_champ = {
             pid: {e["round_number"]: e for e in
@@ -2041,7 +2183,20 @@ def sync_multiclass(db: "SupabaseClient", test: bool = False, remerge_all: bool 
 
             # Aktive Events (status 1) bei jedem Lauf; abgeschlossene nur, wenn noch nie gemergt
             live = 1 in statuses
-            if not live and not remerge_all:
+            mhash = None
+            st_main = ev.get("sync_state") or {}
+            sts = [st_main] + [p.get("sync_state") or {} for p in pevs]
+            tracked = track and any("lb" in s for s in sts)
+            if tracked:
+                parts = [rule, partners, statuses,
+                         [[e["id"], s.get("ctx"), s.get("lb")] for e, s in zip([ev] + pevs, sts)]]
+                if live:
+                    parts += [car_ratings, main.get("best_of_events"), CUSTOM_SCORING.get(main["id"]),
+                              _elig_hash(_eligible_names(db, main["id"]))]
+                mhash = _hash(parts)
+                if st_main.get("merge") == mhash and not remerge_all:
+                    continue
+            elif not live and not remerge_all:
                 already = db.exists("stage_results",
                                     f"event_id=eq.{ev['id']}&src_championship_id=not.is.null")
                 if already:
@@ -2049,6 +2204,8 @@ def sync_multiclass(db: "SupabaseClient", test: bool = False, remerge_all: bool 
             try:
                 if _mc_merge_event(db, main, ev, pevs, car_ratings, rule, test):
                     changed = True
+                    if mhash:
+                        _save_state(db, ev["id"], {**st_main, "merge": mhash})
             except Exception as ex:
                 log(f"      ❌ Multiclass merge Rd.{rn} failed: {ex}")
 
