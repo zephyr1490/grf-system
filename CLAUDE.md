@@ -1,6 +1,17 @@
 # GRF ELO-System
 
-## Stand 2026-11-28 — hier zuerst lesen
+## Stand 2026-12-16 — hier zuerst lesen
+
+Website **v1.9** (Changelog "Privateers & total time", 16.12.2026, Badge von Hand). **Ausgeliefert, vom Owner noch
+nicht deployt/gepusht:** Teamed-Multiclass, Privateers, Flags, Gesamtzeit-Wertung (ZIP `dakar_total_time.zip`;
+Reihenfolge SQL → Railway → Vercel, s. Abschnitt "Stand 12/2026" ganz unten). Die Angaben zur Teamed-Anmeldephase
+weiter unten (Stand 28.11.) sind historisch.
+
+**Offen vor dem Teamed-Multiclass-Start:** Der Partner-Club für Teamed existiert noch nicht auf RaceNet. Sobald
+er angelegt ist: Club-ID in `HIDDEN_CLUB_IDS` (`index.html`) eintragen und in die beiden Club-Dropdowns im
+Championship Setup (`cs-nm-club`, `cs-rn-club`) aufnehmen — genauso wie bei 23834 (Themed-Partner).
+
+## Stand 2026-11-28 (historisch)
 
 Website **v1.8** (Changelog-Eintrag "GRF Teamed" vom 21.11.2026). Letzter bekannter Stand auf `origin/main`:
 Commit "teamed rules" (27.11.2026). Das **erste GRF-Teamed-Championship** (Club 39230) ist in der
@@ -822,3 +833,70 @@ Ein Umbau auf eine andere Plattform (z.B. Google Cloud Run, wegen $0-Kosten
 bei diesem Traffic-Volumen) ist nicht ausgeschlossen, aber nicht akut
 geplant — siehe Einschränkung zu `/elo/update` oben, falls das jemals
 angegangen wird.
+
+
+## Stand 12/2026 — Teamed-Multiclass, Privateers, Flags, Gesamtzeit (v1.9)
+
+**Reihenfolge beim Deploy:** SQL (`ineligible_drivers.sql`, `driver_flags.sql`, `total_time.sql`, alle idempotent, je in
+leerem SQL-Tab) → Railway (`grf_sync.py`, `admin_api.py`, `scoring_modes.py`, `time_mode.py` NEU, `team_signup.py`,
+`team_draw.py`) → Vercel (`index.html`). Der erste Sync danach rechnet fertige Teamed-Events einmalig neu.
+**Nichts davon wurde gegen echte DB/RaceNet/Browser getestet** (nur Mock-Tests, `py_compile`, `node --check`).
+
+### Teamed Multiclass + Privateers
+- Teamed nutzt dieselbe Multiclass-Mechanik wie Themed (`multiclass_partners`, `double_starter_rule`). Der
+  Partner-Club muss in `HIDDEN_CLUB_IDS` stehen (s. oben, noch offen: Club existiert nicht).
+- **Privateers:** Wer in keinem Team ist, kann jedes Event fahren. Gespeichert als `event_results`-Zeilen mit
+  `ineligible = true` plus `hyp_position`/`hyp_points`; eigene Rangliste mit derselben Punktetabelle (P1 der Teams
+  und ein eigenes P1 der Privateers). Nehmen Teams nie Plätze weg. Best-of gilt auch für sie, Loyalty (+50) ist
+  persönlich. SQL: `ineligible_drivers.sql`.
+- **CR:** Teamed-Multiclass läuft mit manuellem Override (205, Golf ≈ 1,14 — Empfehlung, nicht widersprochen).
+- **Entscheidung:** Der Hybrid "Zeit÷CR → Platz → Punktetabelle" wird NICHT gebaut. Punkte × CR bleibt Standard für
+  Club, Themed und Teamed (Vielfalt/Anreiz für schwächere Autos wichtiger; gute Fahrer würden sonst immer das
+  Auto mit niedrigstem CR nehmen).
+
+### Flags ("gelbe Karte", Teamed)
+- `driver_flags` (je Championship+Fahrer: Events, verpasst, gratis, Flags, `cleared_by`) und `team_signup_holds`
+  (`admitted`) — beide GEHEIM (nur service_role). SQL `driver_flags.sql`.
+- Berechnung `grf_sync.update_driver_flags()` nach dem **letzten Event** einer Saison (alle Events Status 2): Gratis-
+  Events = `Events − best_of` (ohne best_of: 1); Flags = `max(0, verpasst − gratis)`. Erledigt (`cleared_by`), wenn ein
+  Fahrer in einer späteren Championship **alle** Events fährt. Privateers bekommen keine Flags.
+- Ab **2 aktiven Flags** geht die Anmeldung durch, ist aber "on hold" (nicht in der Auslosung) bis zur Freigabe im Admin
+  (`/admin/team-signup/admit`, Admin → Team Sign-up). Spieler sehen Hinweis bei 1 Flag, Wartehinweis bei 2+.
+
+### Gesamtzeit-Wertung (`scoring_mode = total_time`, intern für Paris-Dakar gebaut, öffentlich nur allgemein benannt)
+- **Modus** in `scoring_modes.py` (`time_based: True`, Punktefelder nur Platzhalter) und gespiegelt in `index.html`
+  (`SCORING_MODES.total_time`, `timeBased`). Rechenlogik in **`time_mode.py`** (reine Funktionen, `test_time.py`),
+  Orchestrierung `grf_sync.sync_time_mode()` (läuft in `main()` nach Multiclass + Flags, in try/except).
+- **Regeln (Owner, final 16.12.):** niedrigste Gesamtzeit gewinnt, keine Eventpunkte, aber event-weise Wertung.
+  SS: `(time − timePenalty) ÷ CR + timePenalty` (Spielstrafe NICHT durch CR). Liaison (L): Fahrzeit zählt nicht,
+  Wertung = `min(Stage-Max der L, timePenalty + max(0, time − timePenalty − Limit))`, Limit = Referenzzeit +20 %
+  (Spielstrafen zählen nicht zum Limit). Fehlender/unbeendeter Eintrag (SS und L) = Maximalzeit der Stage ohne CR
+  (`stage_max_ms`: ≤7 km 8 min, ≤15 km 16, ≤25 km 25, sonst 35). Auto: erstes frei, jedes weitere neue +10 min,
+  Rückkehr zu schon genutztem Auto frei. Doppelstarter: `worst` (Standard-Doppelstarter-Regel). Gleiche Zeit =
+  gleicher Platz. Ausgelassenes Event = Summe aller Maximalzeiten (inkl. L) des Events (`events.missed_ms`).
+  **Standings erst offiziell, wenn ein Event geschlossen ist** (offene Events zeigen nur das Event-Ergebnis);
+  Nachmelder werden rückwirkend mit Maximalzeiten aufgefüllt. "Finisher" = letzte Stage gefahren.
+- **RaceNet-Feld `timePenalty`** (`"00:00:06"`, ganze Sekunden) steckt in `time` bereits drin (Owner bestätigt).
+  DNF-Eintrag: `leaderboardId`/`wrcPlayerId` null, `time` = `timePenalty` = Maximalzeit. Der Sync liest es nur bei
+  vorhandener Spalte (`_has_penalty_col`) und speichert `stage_results.time_penalty_ms`.
+- **SQL `total_time.sql`:** `stage_results.time_penalty_ms`; `stages.is_liaison`, `stages.liaison_limit_ms`;
+  `event_results.cars` (jsonb); `events.missed_ms`; `championship_standings.total_time_ms|car_penalty_ms|events_counted|finisher`.
+- **Schreibweise:** `event_results` bekommt `total_time_ms` (gewertete Zeit), `time` (Anzeige), `total_points = 0`.
+  `sync_championship_standings` und `_mc_rebuild_standings` springen bei Zeit-Championships zurück; Standings
+  schreibt nur `sync_time_mode`. Frisch beendete (≤3 Tage) und offene Events werden pro Lauf neu gerechnet, ältere nur
+  einmal (Egress-Schutz). Pro-Stage-Zeit wird nicht gespeichert.
+- **Admin** (Championship Setup, nur bei gespeichertem Modus "Total time"): STRECKEN LADEN (Liaison-Haken + Limit je
+  Strecke, mit Dakar-Vorbelegung aus `DAKAR_L_DEFAULTS` per Streckenname), LIAISONS SPEICHERN (`POST /time/liaisons`,
+  gilt für alle Stages mit diesem `route_name`; neue Events erneut speichern), GESAMTZEIT NEU BERECHNEN
+  (`POST /time/recompute`), DIAGNOSE STRAFZEIT (`GET /time/diag`). `/scoring/recompute|preview` sind für diesen Modus
+  gesperrt (würden Punkte schreiben).
+- **Frontend:** `isTimeChamp`, `fmtHMS`, `timeStandingsHtml` (Themed, Club-Detail, Archiv); `scoringApplies` ist für
+  Zeit-Championships `false`; Themed-Ergebnisse zeigen Zeit statt Punkte; Regeltext-Zweig für `timeBased`.
+- **Dakar-Dokumente (Projekt):** `claude/paris_dakar_briefing.md` ist maßgeblich (Regeln, Itinerary, Zeitlimits);
+  `claude/paris_dakar_concept.md` ist VERALTET. Rulebook und Itinerary liegen als Docs-Artefakte vor. Offen (Owner):
+  Wetter für Etappen 1–3 und 5, ggf. manueller CR-Feinschliff, Reddit-Post (Niger & Upper Volta = 99 (83)).
+
+### Versionierung
+- v1.9 ("Privateers & total time", 16.12.2026): Changelog-Eintrag öffentlich allgemein formuliert (kein Dakar-Bezug),
+  knapp, nicht jedes Detail. Handbook ergänzt: allgemeine FAQ "Some championships have no points…", Teamed-FAQ
+  "What is a yellow card?"; Privateers-FAQ stand schon.

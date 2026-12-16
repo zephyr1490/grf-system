@@ -909,7 +909,7 @@ textarea.inp-std { resize:vertical; }
 
   <!-- TITLE BAR -->
   <div class="titlebar">
-    <span class="titlebar-text">GLOBAL RALLY FANS <span class="version-badge" id="site-version-badge">v1.8</span></span>
+    <span class="titlebar-text">GLOBAL RALLY FANS <span class="version-badge" id="site-version-badge">v1.9</span></span>
   </div>
 
   <!-- MENU BAR — GRF Themed/Teamed haben seit Session 10 bewusst KEINEN
@@ -2051,6 +2051,16 @@ textarea.inp-std { resize:vertical; }
         </div>
       </div>
 
+      <div class="faq-card" onclick="faqToggle(this)">
+        <div class="faq-q">Some championships have no points — how are they decided? <span class="faq-arrow">▶</span></div>
+        <div class="faq-a">
+          <p>A championship can be decided on <b>total time</b> instead of points: the lowest total time wins. It is announced in the championship's rules.</p>
+          <p><b>Special stages:</b> your time is divided by the Car Rating of your car. Game penalties are added in full (not divided). <b>Liaison stages</b> (if there are any) must be driven and finished, but the driving time doesn't count — you only pay penalties and time over the stage's time limit.</p>
+          <p><b>Missed or unfinished stages</b> count with the stage's maximum time (no Car Rating). Skipping a whole event costs the maximum time of all its stages. <b>Cars:</b> the first car is free, every additional car adds 10 minutes.</p>
+          <p>The standings are updated once an event has closed. While an event is still open, only its own result is shown.</p>
+        </div>
+      </div>
+
     </div>
 
     <div class="col-hdr" style="margin:16px 6px 0 6px;">GRF THEMED <span class="col-hdr-right">Only applies to this club</span></div>
@@ -2160,6 +2170,14 @@ textarea.inp-std { resize:vertical; }
         <div class="faq-q"><span class="faq-q-text"><span class="faq-badge-teamed">TEAMED</span>What if I can only join some events?</span> <span class="faq-arrow">▶</span></div>
         <div class="faq-a">
           <p>For fairness to your team mates it is expected that you race <b>every event</b> — at most <b>one</b> event may be skipped. Please sign up only if you can make it.</p>
+        </div>
+      </div>
+
+      <div class="faq-card" onclick="faqToggle(this)">
+        <div class="faq-q"><span class="faq-q-text"><span class="faq-badge-teamed">TEAMED</span>What is a yellow card?</span> <span class="faq-arrow">▶</span></div>
+        <div class="faq-a">
+          <p>If a team member misses more events than allowed, they get a <b>flag</b> (a yellow card) for that season. Flags are checked when you sign up for the next one: with <b>two or more</b> flags your sign-up has to be approved by zephyr before the team draw.</p>
+          <p>Flags are cleared once you take part in <b>every event</b> of a later championship. Privateers don't get flags.</p>
         </div>
       </div>
 
@@ -3073,6 +3091,18 @@ textarea.inp-std { resize:vertical; }
 // Admin-UI/DB-Tabelle nötig dafür — ändert sich selten genug, dass ein
 // Code-Eintrag reicht). Neueste ZUERST in der Liste.
 const CHANGELOG = [
+  {
+    version: '1.9',
+    date:    '2026-12-16',
+    label:   'Privateers & total time',
+    notes: [
+      'GRF Teamed can now run two classes at once, with one combined result \u2014 just like GRF Themed.',
+      'Privateers: not in a team? You can join any Teamed event. Privateers have their own ranking, so they never take places from the teams.',
+      'New: yellow cards. Skip too many events as a team member and you get a flag; with two flags your next sign-up needs approval. Finishing every event of a season clears them.',
+      'New scoring option: a championship can now be decided on total time instead of points. All times are adjusted by the Car Rating, penalties and maximum times are included.',
+      'New Archive tab for past championships, and standings can now be viewed up to any round.',
+    ],
+  },
   {
     version: '1.8',
     date:    '2026-11-21',
