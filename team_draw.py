@@ -89,13 +89,24 @@ def _rank_key(res):
     return (res["max_dev"] > 0.10, len(res["dissolved"]), -res["soft_ok"], res["max_dev"])
 
 
+def _held_names(sb_get, cid):
+    """Anmeldungen mit >= 2 Flags, die noch nicht freigegeben sind (team_signup_holds): fehlen in der Auslosung."""
+    try:
+        return {r["driver_name"] for r in sb_get("team_signup_holds",
+                f"championship_id=eq.{quote(str(cid), safe='')}&admitted=eq.false&select=driver_name")}
+    except Exception:
+        return set()
+
+
 def compute_plan(sb_get, cid, seed, runs=1, pref=None):
     """Berechnung fuer eine Championship: `runs` Laeufe mit den Seeds seed, seed+1, ... und der beste
     wird zurueckgegeben (s. _rank_key). Rueckgabe (dict, None) oder (None, (fehlertext, status))."""
     q = lambda v: quote(str(v), safe="")
     pref = _team_size_pref(sb_get, cid, pref)
     min_n = TL.min_players(pref)
-    signups = [r["driver_name"] for r in sb_get("team_signups", f"championship_id=eq.{q(cid)}&select=driver_name&order=signed_up_at.asc")]
+    held = _held_names(sb_get, cid)
+    signups = [r["driver_name"] for r in sb_get("team_signups", f"championship_id=eq.{q(cid)}&select=driver_name&order=signed_up_at.asc")
+               if r["driver_name"] not in held]
     n = len(signups)
     if n < min_n:
         return None, (f"Bei Wunsch-Teamgroesse {pref} braucht es mindestens {min_n} Anmeldungen (aktuell {n})", 400)
@@ -225,7 +236,7 @@ def register_routes(app, h):
                 return jsonify({"error": "invalid championship_id"}), 400
             teams = body.get("teams") or []
             q = lambda v: quote(str(v), safe="")
-            signed = {r["driver_name"] for r in sb_get("team_signups", f"championship_id=eq.{q(cid)}&select=driver_name")}
+            signed = {r["driver_name"] for r in sb_get("team_signups", f"championship_id=eq.{q(cid)}&select=driver_name")} - _held_names(sb_get, cid)
             seen = []
             for t in teams:
                 seen += [m if isinstance(m, str) else m.get("name") for m in t.get("members", [])]

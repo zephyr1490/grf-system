@@ -265,6 +265,37 @@ def register_routes(app, h):
     def _is_registered(cid, name):
         return bool(sb_get("team_signups", f"championship_id=eq.{q(cid)}&driver_name=eq.{q(name)}&select=driver_name&limit=1"))
 
+    # ── Flags ("gelbe Karte") — Tabellen driver_flags / team_signup_holds (driver_flags.sql), beide geheim ──
+    def _flag_rows():
+        """Alle aktiven (nicht erledigten) Flag-Zeilen mit flags > 0. Leere Liste, falls SQL noch nicht gelaufen."""
+        try:
+            return sb_get("driver_flags", "cleared_by=is.null&flags=gt.0&select=championship_id,driver_name,events_total,missed,free,flags")
+        except Exception:
+            return []
+
+    def _active_flags(name, cid, rows=None):
+        rows = _flag_rows() if rows is None else rows
+        mine = [r for r in rows if r.get("driver_name") == name and r.get("championship_id") != cid]
+        return sum(int(r.get("flags") or 0) for r in mine), mine
+
+    def _hold_row(cid, name):
+        try:
+            r = sb_get("team_signup_holds", f"championship_id=eq.{q(cid)}&driver_name=eq.{q(name)}&select=admitted&limit=1")
+            return r[0] if r else None
+        except Exception:
+            return None
+
+    def _skips_allowed(cid):
+        """Wie viele Events man verpassen darf (= Events - best_of_events, ohne best_of: 1). None, wenn unbekannt."""
+        try:
+            n = len(sb_get("events", f"championship_id=eq.{q(cid)}&select=id"))
+            bo = (sb_get("championships", f"id=eq.{q(cid)}&select=best_of_events&limit=1") or [{}])[0].get("best_of_events")
+            if bo:
+                return max(0, n - int(bo)) if n else None
+            return 1
+        except Exception:
+            return None
+
     def _status(cid, name, champ):
         wish = None
         rows = sb_get("team_wishes", f"championship_id=eq.{q(cid)}&driver_name=eq.{q(name)}&select=partner_name&limit=1")
@@ -287,6 +318,9 @@ def register_routes(app, h):
             "deadline": champ.get("signup_deadline"),
             "registered": _is_registered(cid, name),
             "wish": wish,
+            "flags": _active_flags(name, cid)[0],
+            "hold": (lambda h: bool(h) and not h.get("admitted"))(_hold_row(cid, name)),
+            "skips_allowed": _skips_allowed(cid),
         }
 
     def _rating(names):
@@ -341,6 +375,12 @@ def register_routes(app, h):
                 return err
             if not _is_registered(cid, name):
                 sb_post("team_signups", {"championship_id": cid, "driver_name": name})
+            # Ab 2 aktiven Flags geht die Anmeldung durch, steht aber "on hold" (Freigabe im Admin-Panel)
+            try:
+                if _active_flags(name, cid)[0] >= 2 and _hold_row(cid, name) is None:
+                    sb_post("team_signup_holds", {"championship_id": cid, "driver_name": name, "admitted": False})
+            except Exception:
+                pass
             st = _status(cid, name, champ)
             st["rating"] = _rating_for(name)
             return jsonify(st)
@@ -571,6 +611,18 @@ def register_routes(app, h):
             analysis = analyze_wishes([s["driver_name"] for s in signups],
                                       {w["driver_name"]: w["partner_name"] for w in wishes},
                                       max_group=pref + 1)
+            frows = _flag_rows()
+            try:
+                holds = {h["driver_name"]: bool(h.get("admitted")) for h in
+                         sb_get("team_signup_holds", f"championship_id=eq.{q(cid)}&select=driver_name,admitted")}
+            except Exception:
+                holds = {}
+            for s_ in signups:
+                n_, det = _active_flags(s_["driver_name"], cid, frows)
+                s_["flags"] = n_
+                s_["flag_detail"] = [{"championship_id": d["championship_id"], "missed": d["missed"], "free": d["free"],
+                                      "events_total": d["events_total"], "flags": d["flags"]} for d in det]
+                s_["hold"] = None if s_["driver_name"] not in holds else ("admitted" if holds[s_["driver_name"]] else "held")
             rating = _rating([s["driver_name"] for s in signups]) if signups else {}
             if rating is not None:
                 for s_ in signups:
@@ -586,6 +638,24 @@ def register_routes(app, h):
                 "wishes": wishes,
                 "analysis": analysis,
             })
+        except Exception as e:
+            return jsonify({"error": err_detail(e)}), 500
+
+    @app.route("/admin/team-signup/admit", methods=["POST"])
+    @auth
+    def admin_team_signup_admit():
+        """Flag-Sperre aufheben (admitted=true) oder wieder setzen (false). Body: {championship_id, driver_name, admitted}"""
+        try:
+            body = request.json or {}
+            cid, name = body.get("championship_id"), str(body.get("driver_name") or "").strip()
+            if not isinstance(cid, str) or not _ID_RE.match(cid) or not name:
+                return jsonify({"error": "championship_id and driver_name required"}), 400
+            admitted = bool(body.get("admitted", True))
+            if _hold_row(cid, name) is None:
+                sb_post("team_signup_holds", {"championship_id": cid, "driver_name": name, "admitted": admitted})
+            else:
+                sb_patch("team_signup_holds", f"championship_id=eq.{q(cid)}&driver_name=eq.{q(name)}", {"admitted": admitted})
+            return jsonify({"ok": True, "admitted": admitted})
         except Exception as e:
             return jsonify({"error": err_detail(e)}), 500
 

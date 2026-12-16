@@ -1684,7 +1684,7 @@ textarea.inp-std { resize:vertical; }
         —
       </div>
       <div class="themed-meta">
-        <div class="themed-meta-item"><div class="tm-lbl">Club</div><div class="tm-val">GRF Teamed</div></div>
+        <div class="themed-meta-item"><div class="tm-lbl">Club</div><div class="tm-val" id="teamed-champ-club-val">GRF Teamed</div></div>
         <div class="themed-meta-item"><div class="tm-lbl">Season</div><div class="tm-val" id="teamed-champ-season-val">—</div></div>
         <div class="themed-meta-item"><div class="tm-lbl">Rounds</div><div class="tm-val" id="teamed-champ-rounds">—</div></div>
         <div class="themed-meta-item"><div class="tm-lbl" id="teamed-champ-round-lbl">Current Round</div><div class="tm-val" id="teamed-champ-current-round">—</div></div>
@@ -1808,6 +1808,11 @@ textarea.inp-std { resize:vertical; }
           </tbody>
         </table>
       </div>
+      <!-- Privateers: eigene Wertung, beeinflusst die Teams nicht -->
+      <div class="standings-wrap" id="teamed-priv-box" style="display:none;margin-top:6px;">
+        <div class="col-hdr" style="margin-bottom:6px;">PRIVATEERS <span class="col-hdr-right">OWN RANKING · NO EFFECT ON TEAMS</span></div>
+        <div id="teamed-priv-body"></div>
+      </div>
     </div>
 
     <!-- TAB: CAR RATINGS -->
@@ -1832,6 +1837,7 @@ textarea.inp-std { resize:vertical; }
       <div class="challenge-box" id="teamed-challenges-box">
         <div class="col-hdr" style="margin-bottom:10px;" id="teamed-rules-hdr">RULES — LOADING…</div>
         <div id="teamed-rules-list"></div>
+        <div id="teamed-mc-list"></div>
         <div class="col-hdr" style="margin:18px 0 10px;" id="teamed-challenges-hdr">BONUS CHALLENGES</div>
         <div id="teamed-challenges-list"></div>
       </div>
@@ -2154,6 +2160,14 @@ textarea.inp-std { resize:vertical; }
         <div class="faq-q"><span class="faq-q-text"><span class="faq-badge-teamed">TEAMED</span>What if I can only join some events?</span> <span class="faq-arrow">▶</span></div>
         <div class="faq-a">
           <p>For fairness to your team mates it is expected that you race <b>every event</b> — at most <b>one</b> event may be skipped. Please sign up only if you can make it.</p>
+        </div>
+      </div>
+
+      <div class="faq-card" onclick="faqToggle(this)">
+        <div class="faq-q"><span class="faq-q-text"><span class="faq-badge-teamed">TEAMED</span>I'm not in a team — can I still race? (Privateers)</span> <span class="faq-arrow">▶</span></div>
+        <div class="faq-a">
+          <p>Yes. Everybody who is not in a team can join any event as a <b>privateer</b> — at any time, no sign-up needed. Privateers have their <b>own ranking</b> with the same points system (P1 for the teams and a separate P1 for the privateers), so they never take places or points away from the teams.</p>
+          <p>The best-results rule applies to privateers too, and the loyalty bonus is personal: <b>+50 points</b> for driving the same car all season. Teams are fixed once they are drawn.</p>
         </div>
       </div>
 
@@ -3680,10 +3694,10 @@ async function _archData(p, champ) {
   const wantTeams = p !== 'club';
   const [events, results, teams] = await Promise.all([
     sb('events', `select=id,round_number,location,name&championship_id=eq.${q}&order=round_number.asc`),
-    sbAll('event_results', `select=driver_name,vehicle,total_points,event_id,is_dnf,is_invalid,position,time&championship_id=eq.${q}&order=event_id.asc`),
+    sbAll('event_results', `select=driver_name,vehicle,total_points,event_id,is_dnf,is_invalid,ineligible,hyp_points,position,time&championship_id=eq.${q}&order=event_id.asc`),
     wantTeams ? sb('teams', `championship_id=eq.${q}&select=id,name,color,team_members(driver_name)`) : Promise.resolve([]),
   ]);
-  const d = { events, results: results.filter(r => !r.is_invalid), teams, standings: null };
+  const d = { events, results: results.filter(r => !r.is_invalid), priv: results.filter(r => r.ineligible), teams, standings: null };
   _archCache[champ.id] = d;
   return d;
 }
@@ -3779,6 +3793,9 @@ function _archStandingsHtml(p, champ, d, computed) {
     ranked.map((x, i) => `<tr><td class="${rankClass(i)}">${String(i + 1).padStart(2, '0')}</td><td>${escapeHtml(x.name)}</td>
       <td style="font-size:12px;color:#aaa;">${escapeHtml(car(x))}</td>${cells(x)}<td class="ev" style="color:var(--green);font-weight:bold;">${fmtPts(x.total)}</td></tr>`).join(''));
   if (d.teams.length) html += '<div style="font-size:11px;color:#777;padding:6px 2px;">Team totals show driver points only (without the loyalty bonus).</div>';
+  if (d.teams.length && d.priv && d.priv.length) {
+    html += '<div class="col-hdr" style="margin:14px 0 4px;">PRIVATEERS</div>' + _privStandingsHtml(d.priv, d.events, champ.best_of_events || null);
+  }
   if (bestOf) html += `<div style="font-size:11px;color:#777;padding:6px 2px;">Best ${bestOf} results per driver count; dropped rounds are struck through.</div>`;
   return html;
 }
@@ -6196,6 +6213,21 @@ function _suDeadlineText(s) {
   if (!d || isNaN(d)) return '';
   return d.toLocaleString([], { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
+/** Flags ("gelbe Karte"): Hinweis ab 1 Flag, bei >= 2 zusätzlich Hinweis auf die Freigabe durch zephyr. */
+function _suFlagHtml(s) {
+  const f = s && s.flags || 0;
+  if (f < 1) return '';
+  const box = (col, bg, html) => `<div style="font-size:12px;color:${col};line-height:1.5;border-left:3px solid ${col};background:${bg};padding:8px 10px;margin-bottom:12px;">${html}</div>`;
+  let h = box('#e0c070', 'rgba(184,134,11,0.10)',
+    `🟨 <b>Yellow card.</b> In a previous season you took part in too few events. Please sign up only if you are sure that you can support your team by taking part in the events.`);
+  if (f >= 2) {
+    h += box('#e08040', 'rgba(224,128,64,0.10)',
+      s.hold ? `⏳ <b>Your sign-up is waiting for approval.</b> zephyr will get in touch with you before the team draw.`
+             : `✓ Your sign-up is approved.`);
+  }
+  return h;
+}
+
 function _suDeadlineHtml(s) {
   const t = _suDeadlineText(s);
   return t ? `<div style="font-size:12px;color:#ccc;margin-bottom:10px;">⏱ Sign-up closes: <b style="color:var(--white);">${escapeHtml(t)}</b> <span style="color:#777;">(your local time)</span></div>` : '';
@@ -6389,8 +6421,9 @@ function _renderSignup() {
       <p style="font-size:13px;color:#ccc;line-height:1.5;margin-bottom:10px;">You are about to sign up for this championship.</p>
       ${_suDeadlineHtml(s)}
       ${_suRatingHtml(s)}
+      ${_suFlagHtml(s)}
       <div style="font-size:12px;color:#e0c070;line-height:1.5;border-left:3px solid #b8860b;background:rgba(184,134,11,0.08);padding:8px 10px;margin-bottom:12px;">
-        For fairness to your team mates it is expected that you take part in <b>all events</b> — at most <b>one</b> event may be skipped.
+        For fairness to your team mates it is expected that you take part in <b>all events</b> — at most <b>${s.skips_allowed == null ? 'one' : (s.skips_allowed === 0 ? 'no' : s.skips_allowed)}</b> event${s.skips_allowed === 1 || s.skips_allowed == null ? '' : 's'} may be skipped. Missing more earns a flag (yellow card).
       </div>
       <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;color:var(--white);margin-bottom:12px;cursor:pointer;">
         <input type="checkbox" id="su-confirm-check" onchange="const b=$('su-register-btn');if(b)b.disabled=!this.checked;" style="margin-top:3px;">
@@ -6416,6 +6449,7 @@ function _renderSignup() {
   }
   content.innerHTML = `${_suHeader('📝 TEAM SIGN-UP')}${who}
     <p style="font-size:14px;color:var(--green);margin-bottom:8px;">✓ You are signed up.</p>
+    ${_suFlagHtml(s)}
     ${_suDeadlineHtml(s)}
     ${_suRatingHtml(s)}
     ${wishHtml}
@@ -6634,6 +6668,30 @@ function _adminTsRatingTag(r) {
   return tag('?', '#888');
 }
 
+function _adminTsFlagTag(s) {
+  if (!s.flags) return '';
+  const det = (s.flag_detail || []).map(d => `${d.missed} of ${d.events_total} missed (${d.free} free)`).join('; ');
+  const held = s.hold === 'held', adm = s.hold === 'admitted';
+  const col = s.flags >= 2 ? 'var(--red)' : '#e0c070';
+  return `<span style="font-size:11px;margin-left:8px;color:${col};" title="${escapeHtml(det)}">${s.flags >= 2 ? '🟥' : '🟨'} ${s.flags} flag${s.flags > 1 ? 's' : ''}${held ? ' · ON HOLD' : adm ? ' · admitted' : ''}</span>`;
+}
+function _adminTsAdmitBtn(s, i) {
+  if (s.hold === 'held') return `<button class="ev-btn active" style="padding:2px 8px;font-size:11px;" onclick="adminTsAdmit(${i}, true)">Admit</button>`;
+  if (s.hold === 'admitted') return `<button class="ev-btn" style="padding:2px 8px;font-size:11px;" onclick="adminTsAdmit(${i}, false)">Hold again</button>`;
+  return '';
+}
+async function adminTsAdmit(i, admitted) {
+  const row = _adminTsOverview && _adminTsOverview.signups[i];
+  const cid = $('ts-champ-select')?.value;
+  if (!row || !cid) return;
+  try {
+    await adminFetch('/admin/team-signup/admit', { championship_id: cid, driver_name: row.driver_name, admitted });
+    adminTsLoad();
+  } catch (err) {
+    setHTML('ts-status', `<span style="color:var(--red);">⚠ ${escapeHtml(err.message)}</span>`);
+  }
+}
+
 function _adminTsRender(d) {
   const a = d.analysis || {};
   const names = arr => arr.map(escapeHtml).join(' → ');
@@ -6646,16 +6704,19 @@ function _adminTsRender(d) {
   const soft = (a.soft_wishes || []).map(w => line(`${escapeHtml(w.from)} → ${escapeHtml(w.to)} <span style="color:#888;">(${escapeHtml(w.reason)})</span>`)).join('') || line('<span style="color:#666;">none</span>');
   const voidW = (a.void_wishes || []).map(w => line(`${escapeHtml(w.from)} → ${escapeHtml(w.to)} <span style="color:#888;">(${escapeHtml(w.reason)})</span>`)).join('') || line('<span style="color:#666;">none</span>');
   const signups = (d.signups || []).map((s, i) => `<div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;color:#ccc;padding:3px 0;border-bottom:1px solid #1a1a1a;">
-      <span>${escapeHtml(s.driver_name)} ${_adminTsRatingTag(s.rating)}</span>
-      <span style="color:var(--red);cursor:pointer;" title="Remove sign-up + wish" onclick="adminTsRemove(${i})">✕</span></div>`).join('') || line('<span style="color:#666;">nobody yet</span>');
+      <span>${escapeHtml(s.driver_name)} ${_adminTsRatingTag(s.rating)}${_adminTsFlagTag(s)}</span>
+      <span style="white-space:nowrap;">${_adminTsAdmitBtn(s, i)}<span style="color:var(--red);cursor:pointer;margin-left:10px;" title="Remove sign-up + wish" onclick="adminTsRemove(${i})">✕</span></span></div>`).join('') || line('<span style="color:#666;">nobody yet</span>');
   const noRating = (d.signups || []).filter(s => s.rating && (s.rating.status === 'none' || (s.rating.status === 'placement' && s.rating.stages < 3)));
   const ratingWarn = d.rating_ok === false
     ? '<div style="font-size:12px;color:#e0a030;margin-bottom:10px;">⚠ ELO / placement status could not be loaded.</div>'
     : (noRating.length ? `<div style="font-size:12px;color:#e0a030;margin-bottom:10px;">⚠ ${noRating.length} sign-up(s) without a full rating: ${noRating.map(s => escapeHtml(s.driver_name)).join(', ')}</div>` : '');
 
+  const heldList = (d.signups || []).filter(s => s.hold === 'held');
+  const holdWarn = heldList.length
+    ? `<div style="font-size:12px;color:#e08040;margin-bottom:10px;">⏳ ${heldList.length} sign-up(s) on hold (2+ flags) — not part of the draw until admitted: ${heldList.map(s => escapeHtml(s.driver_name)).join(', ')}</div>` : '';
   setHTML('ts-overview',
     `<div style="font-size:13px;color:var(--white);margin-bottom:12px;">${d.open_now ? '<span style="color:var(--green);">● open now</span>' : '<span style="color:#999;">● closed</span>'}
-       · ${(d.signups || []).length} signed up · ${(d.wishes || []).length} wishes</div>` + ratingWarn +
+       · ${(d.signups || []).length} signed up · ${(d.wishes || []).length} wishes</div>` + holdWarn + ratingWarn +
     sect(`FIXED GROUPS (from mutual wishes / chains of 2–${d.max_group || 4})`, firm) +
     sect('SOFT WISHES (only considered last)', soft) +
     sect('VOID WISHES (partner / wisher not signed up)', voidW) +
@@ -7452,11 +7513,13 @@ function _bestOfTitle(bestOf, evCount) {
  * aktiv ist und welche Doppelstarter-Regel gilt (liest championships.
  * multiclass_partners / double_starter_rule — dieselben Werte wie im Setup).
  */
-function renderChampionshipRules(champ, evCount) {
-  const box = $('champ-rules-list');
+function renderChampionshipRules(champ, evCount, opts) {
+  // opts (Teamed): { boxId, tabName, hideOff, noBestOf, loyaltyNote }
+  const o = opts || {};
+  const box = $(o.boxId || 'champ-rules-list');
   if (!box) return;
   // Best-of-N (Streichresultat) — gilt pro Fahrer, steht in championships.best_of_events
-  const bestOf = champ && champ.best_of_events ? champ.best_of_events : null;
+  const bestOf = !o.noBestOf && champ && champ.best_of_events ? champ.best_of_events : null;
   const bestOfHtml = bestOf ? `
     <div class="challenge-item">
       <div class="ch-name">${escapeHtml(_bestOfTitle(bestOf, evCount))}</div>
@@ -7464,6 +7527,7 @@ function renderChampionshipRules(champ, evCount) {
     </div>` : '';
   const active = !!(champ && Array.isArray(champ.multiclass_partners) && champ.multiclass_partners.length);
   if (!active) {
+    if (o.hideOff) { box.innerHTML = ''; return; }
     box.innerHTML = bestOfHtml + `
       <div class="challenge-item inactive">
         <div class="ch-name">Multiclass <span class="ch-badge ch-manual">OFF</span></div>
@@ -7486,7 +7550,7 @@ function renderChampionshipRules(champ, evCount) {
     <div class="challenge-item">
       <div class="ch-name">Driving both classes <span class="ch-badge ch-auto">${escapeHtml(key.toUpperCase())}</span></div>
       <div class="ch-desc"><b style="color:var(--gray-light);">${info.label}.</b> ${info.desc}</div>
-      ${key === 'both' ? '' : `<div class="ch-desc" style="margin-top:4px;">After your first event, the car of your counting run is your <b style="color:var(--gray-light);">loyalty car</b>. From then on, the run with that car always counts. See the Ruleset tab for details.</div>`}
+      ${key === 'both' ? '' : `<div class="ch-desc" style="margin-top:4px;">After your first event, the car of your counting run is your <b style="color:var(--gray-light);">loyalty car</b>. From then on, the run with that car always counts.${o.loyaltyNote || ''} See the ${o.tabName || 'Ruleset'} tab for details.</div>`}
     </div>`;
 }
 
@@ -7658,7 +7722,16 @@ async function loadTeamedResults() {
     // 2. Championship Hero befüllen — Titel zeigt jetzt den Club-Namen
     // statt dem generischen RaceNet-Championship-Namen (Owner-Meldung
     // Session 10, analog zu Themed).
-    setText('teamed-champ-name',     'GRF TEAMED');
+    let teamedHero = 'GRF Teamed';
+    try {
+      const cl    = await sbAll('clubs', 'select=club_id,name&order=name.asc');
+      const names = new Map(cl.map(r => [String(r.club_id), r.name]));
+      teamedHero  = names.get('39230') || teamedHero;
+      const pn    = await getPartnerClubNames(champ.multiclass_partners, names);   // Multiclass: "GRF Teamed + Partner"
+      if (pn.length) teamedHero = mcJoinNames(teamedHero, pn);
+    } catch (e) { /* bleibt "GRF Teamed" */ }
+    setText('teamed-champ-name',     teamedHero.toUpperCase());
+    setText('teamed-champ-club-val', teamedHero);
     setText('teamed-champ-season-val', champ.season_number || '—');
     let teamedNarrativeText = champ.narrative || '';
     if (!teamedNarrativeText) {
@@ -7792,16 +7865,35 @@ async function _fetchAndRenderTeamedResults(eventId) {
     const [resultsRaw, stages, stageResults, teamColors] = await Promise.all([
       sb('event_results',  `select=*&event_id=eq.${eventId}&order=is_dnf.asc,position.asc`),
       sb('stages',         `select=id,name,stage_number,distance_km&event_id=eq.${eventId}&order=stage_number.asc`),
-      sb('stage_results',  `select=driver_name,stage_id,time_str,stage_position,is_dnf&event_id=eq.${eventId}`),
+      sb('stage_results',  `select=driver_name,stage_id,time_str,stage_position,is_dnf,src_championship_id&event_id=eq.${eventId}`),
       _teamedColorMap(),
     ]);
     const dotFor = n => { const c = teamColors[n]; return c ? `<span title="${escapeHtml(c.team)}" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${escapeHtml(c.color)};"></span>` : ''; };
 
-    // Nicht angemeldete Fahrer (ineligible): ganz unten, ohne Platz und Punkte
-    const results = resultsRaw.filter(r => !r.ineligible).concat(resultsRaw.filter(r => r.ineligible));
-    const notElig = results.filter(r => r.ineligible).length;
-    const NE_TITLE = 'Not signed up for this championship — not counted, no points';
-    setText('teamed-ev-info-entries', (results.length - notElig) || '—');
+    // Privateers (kein Team): eigenes Feld ganz unten, nur untereinander gerankt (hyp_position / hyp_points)
+    const privs = resultsRaw.filter(r => r.ineligible)
+      .sort((a, b) => (a.hyp_position == null) - (b.hyp_position == null) || (a.hyp_position || 0) - (b.hyp_position || 0));
+    const results = resultsRaw.filter(r => !r.ineligible).concat(privs);
+    const notElig = privs.length;
+
+    // Multiclass: nicht zählende Doppelstarter-Läufe (is_invalid, nicht "not eligible") direkt unter den zählenden Lauf desselben Fahrers
+    (function arrange() {
+      const inv = results.filter(r => r.is_invalid && !r.ineligible);
+      if (!inv.length) return;
+      const rest = results.filter(r => !(r.is_invalid && !r.ineligible));
+      const out = [];
+      rest.forEach(r => {
+        out.push(r);
+        if (!r.ineligible) inv.filter(x => x.driver_name === r.driver_name).forEach(x => out.push(x));
+      });
+      results.length = 0; results.push(...out);
+    })();
+    const NE_TITLE = 'Privateer — own ranking, no effect on the teams';
+    const sepRow = (cols) => `<tr><td colspan="${cols}" style="padding:10px 8px 4px;font-size:10px;letter-spacing:2px;color:#b8860b;background:#0f0f0f;border-bottom:1px solid #2a2d31;">PRIVATEERS — OWN RANKING, NO EFFECT ON THE TEAMS</td></tr>`;
+    const firstPv = results.findIndex(r => r.ineligible);
+    const INV_TITLE = 'Second run — not counted (shown: placement and points it would have had)';
+    const _hypPos = r => r.hyp_position ? `(${String(r.hyp_position).padStart(2, '0')})` : (r.time === 'DNF' ? '(DNF)' : '—');
+    setText('teamed-ev-info-entries', results.filter(r => !r.ineligible && !r.is_invalid).length || '—');
 
     const tbody = $('teamed-results-tbody');
     if (!tbody) return;
@@ -7816,21 +7908,22 @@ async function _fetchAndRenderTeamedResults(eventId) {
     const stageIdx = {};
     stageResults.forEach(r => {
       if (!stageIdx[r.stage_id]) stageIdx[r.stage_id] = {};
-      stageIdx[r.stage_id][r.driver_name] = r;
+      stageIdx[r.stage_id][r.driver_name + '|' + (r.src_championship_id || '')] = r;
     });
     _cacheEventStages(eventId, stages);
 
     tbody.innerHTML = results.map((r, i) => {
       const ne        = !!r.ineligible;
+      const inval     = !!r.is_invalid && !ne;     // Doppelstarter-Lauf, der nicht zählt
       const dnf       = r.is_dnf;
-      const posStr    = ne ? 'N/E' : dnf ? 'DNF' : String(r.position || i + 1).padStart(2, '0');
+      const posStr    = ne ? (r.hyp_position ? `P${r.hyp_position}` : 'DNF') : inval ? _hypPos(r) : dnf ? 'DNF' : String(r.position || i + 1).padStart(2, '0');
       const crStr     = r.cr_multiplier != null ? Number(r.cr_multiplier).toFixed(2) : '—';
-      const rowId     = `teamed-stages-row-${r.driver_id || i}`;
+      const rowId     = `teamed-stages-row-${r.driver_id || ''}-${i}`;
 
       let stageRow = '';
       if (stages.length) {
         const cells = stages.map(st => {
-          const sr = stageIdx[st.id]?.[r.driver_name];
+          const sr = stageIdx[st.id]?.[r.driver_name + '|' + (r.src_championship_id || '')];
           if (!sr) { const mx = missingStageCell(st, r); return mx ? `<td>${mx}</td>` : `<td style="color:#555;">—</td>`; }
           const cls = sr.stage_position === 1 ? 'style="color:var(--green);font-weight:bold;"' : 'style="color:#aaa;"';
           return `<td ${cls}>${fmtStageTime(sr.time_str) || '—'}</td>`;
@@ -7850,16 +7943,16 @@ async function _fetchAndRenderTeamedResults(eventId) {
           </tr>`;
       }
 
-      return `
-        <tr${ne ? ` title="${NE_TITLE}"` : ''} style="cursor:pointer;${ne ? 'opacity:.4;font-style:italic;' : dnf ? 'opacity:.55;' : ''}" onclick="toggleStageRow('${rowId}')">
-          <td class="${ne ? '' : rankClass(i)}" data-label="#">${posStr}</td>
+      return `${i === firstPv ? sepRow(8) : ''}
+        <tr${ne ? ` title="${NE_TITLE}"` : inval ? ` title="${INV_TITLE}"` : ''} style="cursor:pointer;${inval ? 'opacity:.4;font-style:italic;' : ne ? (!r.hyp_position ? 'opacity:.55;' : '') : dnf ? 'opacity:.55;' : ''}" onclick="toggleStageRow('${rowId}')">
+          <td class="${ne || inval ? '' : rankClass((r.position || i + 1) - 1)}" data-label="#">${posStr}</td>
           <td style="width:14px;padding:0 0 0 4px;text-align:center;">${ne ? '' : dotFor(r.driver_name)}</td>
           <td data-label="DRIVER">${escapeHtml(r.driver_name) || '—'}</td>
           <td style="font-size:12px;color:#aaa;" data-label="VEHICLE">${escapeHtml(r.vehicle) || '—'}</td>
           <td data-label="TIME">${fmtStageTime(r.time) || '—'}</td>
-          <td data-label="BASE">${ne ? '—' : (r.base_points ?? '—')}</td>
-          <td class="ev" data-label="×CR">${ne ? '—' : crStr}</td>
-          <td class="ev" style="color:var(--green);" data-label="TOTAL">${ne ? 'not eligible' : fmtPts(r.total_points)}</td>
+          <td data-label="BASE">${ne || inval ? '—' : (r.base_points ?? '—')}</td>
+          <td class="ev" data-label="×CR">${ne || inval ? '—' : crStr}</td>
+          <td class="ev" style="color:var(--green);" data-label="TOTAL">${ne ? (r.hyp_points != null ? fmtPts(r.hyp_points) : '—') : inval ? `(${r.hyp_points != null ? fmtPts(r.hyp_points) : '—'})` : fmtPts(r.total_points)}</td>
         </tr>${stageRow}`;
     }).join('');
 
@@ -7867,24 +7960,25 @@ async function _fetchAndRenderTeamedResults(eventId) {
     if (slimTbody) {
       slimTbody.innerHTML = results.map((r, i) => {
         const ne     = !!r.ineligible;
+        const inval  = !!r.is_invalid && !ne;
         const dnf    = r.is_dnf;
-        const posStr = ne ? 'N/E' : dnf ? 'DNF' : String(r.position || i + 1).padStart(2, '0');
+        const posStr = ne ? (r.hyp_position ? `P${r.hyp_position}` : 'DNF') : inval ? _hypPos(r) : dnf ? 'DNF' : String(r.position || i + 1).padStart(2, '0');
         const crStr  = r.cr_multiplier != null ? Number(r.cr_multiplier).toFixed(2) : '—';
         const rowId  = `teamed-results-slim-${i}`;
 
         const stageBadges = stages.map(st => {
-          const sr   = stageIdx[st.id]?.[r.driver_name];
+          const sr   = stageIdx[st.id]?.[r.driver_name + '|' + (r.src_championship_id || '')];
           const best = sr?.stage_position === 1;
           return `<div class="slim-badge"><div class="slim-badge-lbl">SS${st.stage_number}</div><div class="slim-badge-val" style="${best ? 'color:var(--green);' : ''}">${fmtStageTime(sr?.time_str) || (sr ? '—' : (missingStageCell(st, r) || '—'))}</div></div>`;
         }).join('');
 
-        return `
-          <tr${ne ? ` title="${NE_TITLE}" style="opacity:.4;font-style:italic;"` : dnf ? ' style="opacity:.55"' : ''} onclick="toggleSlimDetail('${rowId}')">
-            <td class="${ne ? '' : rankClass(i)}">${posStr}</td>
+        return `${i === firstPv ? sepRow(5) : ''}
+          <tr${ne ? ` title="${NE_TITLE}"${!r.hyp_position ? ' style="opacity:.55"' : ''}` : inval ? ` title="${INV_TITLE}" style="opacity:.4;font-style:italic;"` : dnf ? ' style="opacity:.55"' : ''} onclick="toggleSlimDetail('${rowId}')">
+            <td class="${ne || inval ? '' : rankClass((r.position || i + 1) - 1)}">${posStr}</td>
             <td>${ne ? '' : dotFor(r.driver_name)}</td>
             <td>${escapeHtml(r.driver_name) || '—'}</td>
             <td style="font-size:12px;color:#aaa;">${escapeHtml(r.vehicle) || '—'}</td>
-            <td class="ev" style="color:var(--green);">${ne ? 'n/e' : fmtPts(r.total_points)}</td>
+            <td class="ev" style="color:var(--green);">${ne ? (r.hyp_points != null ? fmtPts(r.hyp_points) : '—') : inval ? `(${r.hyp_points != null ? fmtPts(r.hyp_points) : '—'})` : fmtPts(r.total_points)}</td>
           </tr>
           <tr class="slim-detail-row" id="${rowId}">
             <td colspan="5">
@@ -7899,11 +7993,11 @@ async function _fetchAndRenderTeamedResults(eventId) {
       }).join('');
     }
 
-    const finishers = results.filter(r => !r.is_dnf && !r.ineligible).length;
+    const finishers = results.filter(r => !r.is_dnf && !r.ineligible && !r.is_invalid).length;
     const dnfs      = results.filter(r => r.is_dnf).length;
     const statusStr = ev.status === 1 ? ' ● LIVE' : ev.status === 2 ? ' ✓ FINISHED' : '';
     setText('teamed-results-hdr',
-      `${rdLabel} ${evLabel} — ${finishers} FINISHED · ${dnfs} DNF${notElig ? ` · ${notElig} NOT ELIGIBLE` : ''}${statusStr}`.trim()
+      `${rdLabel} ${evLabel} — ${finishers} FINISHED · ${dnfs} DNF${notElig ? ` · ${notElig} PRIVATEER${notElig > 1 ? 'S' : ''}` : ''}${statusStr}`.trim()
     );
 
     const hdrRight = $('teamed-results-hdr')?.querySelector('.col-hdr-right');
@@ -7924,6 +8018,52 @@ async function _fetchAndRenderTeamedResults(eventId) {
  * loadStandings()/renderTeamStandings() (Themed, Abschnitt 7 oben), aber
  * ohne Einzelfahrer-Fallback: Teamed hostet immer Team-Championships.
  */
+/**
+ * Privateers (Fahrer ohne Team): eigene Wertung. rows = event_results mit ineligible=true; Punkte stehen in hyp_points
+ * (nur gegen andere Privateers gerankt). Best-of-N wie bei den Teams, Loyalty persönlich (+50 bei einem Auto die ganze Saison).
+ * Gibt HTML zurück ('' wenn es keine Privateers gibt).
+ */
+function _privStandingsHtml(rows, evs, bestOf) {
+  const d = {};
+  rows.forEach(r => {
+    if (!r.driver_name) return;
+    const x = d[r.driver_name] = d[r.driver_name] || { name: r.driver_name, veh: new Set(), pts: {} };
+    if (r.vehicle) x.veh.add(r.vehicle);
+    x.pts[r.event_id] = (x.pts[r.event_id] || 0) + (Number(r.hyp_points) || 0);
+  });
+  const list = Object.values(d);
+  if (!list.length) return '';
+  const cols = evs.filter(e => rows.some(r => r.event_id === e.id));
+  list.forEach(x => {
+    Object.keys(x.pts).forEach(k => { x.pts[k] = Math.round(x.pts[k]); });
+    const sorted = Object.entries(x.pts).sort((a, b) => b[1] - a[1]);
+    const n = bestOf ? Math.min(bestOf, sorted.length) : sorted.length;
+    x.base = sorted.slice(0, n).reduce((t, e) => t + e[1], 0);
+    x.dropped = new Set(sorted.slice(n).map(e => e[0]));
+    x.loyal = x.veh.size === 1;
+    x.total = x.base + (x.loyal ? 50 : 0);
+  });
+  list.sort((a, b) => b.total - a.total);
+  const car = x => x.veh.size === 1 ? [...x.veh][0] : `${x.veh.size} cars`;
+  const head = cols.map(e => `<th style="font-size:11px;" title="${escapeHtml(e.location || e.name || '')}">R${e.round_number || '?'}</th>`).join('');
+  const body = list.map((x, i) => `<tr><td class="${rankClass(i)}">${String(i + 1).padStart(2, '0')}</td>
+      <td>${escapeHtml(x.name)}</td><td style="font-size:12px;color:#aaa;">${escapeHtml(car(x))}</td>
+      ${cols.map(e => { const v = x.pts[e.id]; return v == null ? '<td style="font-size:12px;color:#555;">—</td>'
+        : `<td style="font-size:12px;${x.dropped.has(e.id) ? 'color:#555;text-decoration:line-through;' : 'color:#ccc;'}">${fmtPts(v)}</td>`; }).join('')}
+      <td class="ev" style="color:var(--green);font-weight:bold;">${fmtPts(x.total)}</td>
+      <td class="ev">${x.loyal ? '<span style="color:var(--green);">✓ +50</span>' : '—'}</td></tr>`).join('');
+  return `<div style="overflow-x:auto;"><table class="standings-table"><thead><tr><th>#</th><th>DRIVER</th><th>CAR</th>${head}<th>TOTAL</th><th>LOYALTY</th></tr></thead><tbody>${body}</tbody></table></div>`
+    + (bestOf ? `<div style="font-size:11px;color:#777;padding:6px 2px;">Best ${bestOf} results count; dropped rounds are struck through.</div>` : '');
+}
+
+function _teamedRenderPrivateers(privRows, evs) {
+  const box = $('teamed-priv-box'), body = $('teamed-priv-body');
+  if (!box || !body) return;
+  const html = _privStandingsHtml(privRows, evs, _teamedChamp && _teamedChamp.best_of_events || null);
+  box.style.display = html ? '' : 'none';
+  body.innerHTML = html;
+}
+
 /** Loyalty-Zelle der Teamed-Wertung: Bonus + wie viele Mitglieder loyal sind (z. B. "+100 (2/3)"). */
 function _teamLoyaltyHtml(t) {
   if (t.isUnassigned || !t.members.length || !(t.loyalBonus > 0)) return '—';
@@ -7948,12 +8088,13 @@ async function loadTeamedStandings() {
 
     const resultsAll = await sb(
       'event_results',
-      `select=driver_name,vehicle,total_points,event_id,is_dnf,is_invalid&championship_id=eq.${_teamedChampId}&order=event_id.asc`
+      `select=driver_name,vehicle,total_points,event_id,is_dnf,is_invalid,ineligible,hyp_points&championship_id=eq.${_teamedChampId}&order=event_id.asc`
     );
 
     // Nicht zaehlende Zeilen (nicht angemeldet / Doppelstarter) fliessen nirgends ein
     stRenderView('teamed', evsAll, resultsAll, () => loadTeamedStandings());
     const results = stScopeResults(resultsAll, evs).filter(r => !r.is_invalid);
+    _teamedRenderPrivateers(stScopeResults(resultsAll, evs).filter(r => r.ineligible), evs);
 
     if (!results.length) {
       setHTML('teamed-standings-tbody', emptyRow(10, 'NO STANDINGS DATA', 'Standings appear after the first event.'));
@@ -8181,7 +8322,10 @@ function _teamedRulesHtml(bestOf, evCount) {
       desc: `Only your best ${bestOf} event results count \u2014 your weakest result is dropped. This applies to each driver separately, before the team total is calculated.` });
   }
   items.push({ name: 'Taking part',
-    desc: 'For fairness to your team mates it is expected that you take part in all events \u2014 at most one event may be skipped.' });
+    desc: 'For fairness to your team mates it is expected that you take part in all events \u2014 ' + (bestOf && evCount && evCount > bestOf ? `at most ${evCount - bestOf} event${evCount - bestOf > 1 ? 's' : ''} may be skipped.` : 'at most one event may be skipped.')
+      + ' Missing more events earns a flag (a yellow card): it is checked when you sign up for the next team season.' });
+  items.push({ name: 'Privateers',
+    desc: 'Everybody who is not in a team can race as a privateer \u2014 any time, no sign-up needed. Privateers get their own ranking with the same points system. They never take places or points away from the teams. The best-results rule and a personal loyalty bonus (+50 for one car all season) apply to them as well.' });
   return items.map(i => `
     <div class="challenge-item">
       <div class="ch-name">${escapeHtml(i.name)}</div>
@@ -8201,9 +8345,11 @@ async function loadTeamedChallenges() {
     const byType = {};
     rules.forEach(r => { byType[r.rule_type] = r; });
 
-    const champs    = await sb('championships', `select=name,best_of_events&id=eq.${_teamedChampId}&limit=1`);
+    const champs    = await sb('championships', `select=name,best_of_events,multiclass_partners,double_starter_rule&id=eq.${_teamedChampId}&limit=1`);
     const champName = champs[0]?.name || 'CHAMPIONSHIP';
     setText('teamed-rules-hdr', `${champName} — RULES`);
+    renderChampionshipRules(champs[0], null, { boxId: 'teamed-mc-list', tabName: 'Rules', hideOff: true, noBestOf: true,
+      loyaltyNote: ' In your team, the loyalty bonus is based on this car.' });
     setText('teamed-challenges-hdr', 'BONUS CHALLENGES');
     let evCount = null;
     try { evCount = (await sb('events', `select=id&championship_id=eq.${_teamedChampId}`)).length || null; } catch (e) { /* Anzahl ist nur Zusatzinfo */ }

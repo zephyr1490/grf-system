@@ -57,6 +57,7 @@ import os
 import time
 import requests
 from datetime import datetime, timezone
+from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from scoring_modes import (SCORING_MODES, STANDARD as STANDARD_MODE, valid_mode,
                            stage_points as _mode_stage_points, hyp_stage_points as _mode_hyp_stage_points)
@@ -629,6 +630,11 @@ def _eligible_names(db: SupabaseClient, champ_id: str):
     try:
         names = {r.get("driver_name", "") for r in
                  db.select_all("team_signups", f"championship_id=eq.{champ_id}&select=driver_name")}
+        try:   # Anmeldungen "on hold" (>= 2 Flags, nicht freigegeben) sind nicht in der Auslosung -> Privateer
+            names -= {r.get("driver_name", "") for r in
+                      db.select_all("team_signup_holds", f"championship_id=eq.{champ_id}&admitted=eq.false&select=driver_name")}
+        except Exception:
+            pass
         for t in db.select_all("teams", f"championship_id=eq.{champ_id}&select=team_members(driver_name)"):
             names |= {m.get("driver_name", "") for m in (t.get("team_members") or [])}
         names = {n.strip().casefold() for n in names if n and n.strip()}
@@ -642,36 +648,95 @@ def _event_has_ineligible(db: SupabaseClient, ev_id: str, eligible) -> bool:
     """True, wenn die gespeicherten Ergebnisse eines Events nicht zur aktuellen Teilnahmeliste passen
     (Nicht-Angemeldeter mit Punkten, oder als 'not eligible' markierter Fahrer ist inzwischen angemeldet)."""
     try:
-        for r in db.select_all("event_results", f"event_id=eq.{ev_id}&select=driver_name,ineligible"):
+        for r in db.select_all("event_results", f"event_id=eq.{ev_id}&select=driver_name,ineligible,hyp_points"):
             known = (r.get("driver_name") or "").strip().casefold() in eligible
             if bool(r.get("ineligible")) == known:
+                return True
+            if r.get("ineligible") and r.get("hyp_points") is None:   # altes Format (vor der Privateer-Wertung)
                 return True
     except Exception:
         return False
     return False
 
 
-def _write_ineligible_rows(db: SupabaseClient, ev_id: str, championship_id: str, inelig: dict):
-    """Nicht angemeldete Fahrer: Zeile ganz unten ('not eligible'), ohne Platz, ohne Punkte. Eigene Aufrufe,
-    damit ein Fehler (z.B. Spalte `ineligible` fehlt) die normalen Ergebnisse nicht beruehrt."""
+def _privateer_rows(ev_id: str, champ_id: str, stage_lists: list, car_ratings: dict, rule=None) -> list:
+    """Privateer-Feld (Teamed): alle Fahrer OHNE Team werden NUR untereinander gerankt (eigenes P1) und bekommen
+    Punkte nach derselben Tabelle x CR. Das Team-Feld bleibt davon voellig unberuehrt. Gespeichert wird als
+    'ineligible'-Zeile mit position=NULL / total_points=0 (zaehlt so nirgends in Statistiken) und dem Privateer-Platz
+    in hyp_position / hyp_points.
+    stage_lists: [(max_ms, [{'key': (name, src), 'time_ms', 'driver_id', 'vehicle', 'platform'}, ...]), ...]
+    in Stage-Reihenfolge, nur Stages mit Privateer-Eintraegen. rule: Doppelstarter-Regel (worst/best/both) oder None."""
+    if not stage_lists:
+        return []
+    info: dict = {}
+    total: dict = {}
+    done: dict = {}
+    for _mx, rows in stage_lists:
+        for r in rows:
+            k = r["key"]
+            info.setdefault(k, {"driver_id": r.get("driver_id", ""), "vehicle": r.get("vehicle", ""),
+                                "platform": str(r.get("platform", ""))})
+            total.setdefault(k, 0)
+            done.setdefault(k, 0)
+            if r.get("time_ms") is not None:
+                total[k] += r["time_ms"]
+                done[k] += 1
+    for mx, rows in stage_lists:       # fehlende Stage-Zeit = Maximalzeit der Strecke (wie im Team-Feld)
+        if mx is None:
+            continue
+        have = {r["key"] for r in rows if r.get("time_ms") is not None}
+        for k in info:
+            if k not in have:
+                total[k] += mx
+    last_mx, last_rows = stage_lists[-1]
+    is_dnf = {k: True for k in info}
+    for r in last_rows:
+        if r.get("time_ms") is not None and not is_dnf_ms(r["time_ms"], last_mx):
+            is_dnf[r["key"]] = False
+    # Doppelstarter (zwei Klassen): Regel anwenden, nicht zaehlende Laeufe fallen im Privateer-Feld weg
+    keys = set(info)
+    if rule in ("worst", "best"):
+        by_name: dict = {}
+        for k in info:
+            by_name.setdefault(k[0], []).append(k)
+        for ks in by_name.values():
+            if len(ks) > 1:
+                bad = lambda k: (is_dnf[k], 0 if is_dnf[k] else total[k])
+                keep = max(ks, key=bad) if rule == "worst" else min(ks, key=bad)
+                keys -= {k for k in ks if k != keep}
+    finishers = sorted([k for k in keys if not is_dnf[k]], key=lambda k: total[k])
+    dnfs = sorted(k for k in keys if is_dnf[k])
+    out = []
+    def _row(k, pos, dnf):
+        i = info[k]
+        cr = car_ratings.get(i["vehicle"], 1.0)
+        return {
+            "event_id": ev_id, "championship_id": champ_id, "driver_name": k[0], "driver_id": i["driver_id"],
+            "position": None, "vehicle": i["vehicle"], "platform": i["platform"],
+            "total_time_ms": None, "time": "DNF" if dnf else ms_to_display(total[k]),
+            "stages_completed": done[k], "is_dnf": False,
+            "base_points": 0, "cr_multiplier": cr, "cr_points": 0, "bonus_points": 0, "total_points": 0,
+            "is_invalid": True, "ineligible": True,
+            "hyp_position": None if dnf else pos,
+            "hyp_points": round(get_base_points_for(0 if dnf else pos, dnf, champ_id) * cr, 2),
+            "src_championship_id": k[1],
+        }
+    for pos, k in enumerate(finishers, start=1):
+        out.append(_row(k, pos, False))
+    for k in dnfs:
+        out.append(_row(k, None, True))
+    return out
+
+
+def _write_ineligible_rows(db: SupabaseClient, ev_id: str, championship_id: str, rows: list):
+    """Privateer-Zeilen (s. _privateer_rows) schreiben. Eigene Aufrufe, damit ein Fehler (z.B. Spalte `ineligible`
+    fehlt) die normalen Ergebnisse nicht beruehrt. rows=[] entfernt veraltete Privateer-Zeilen."""
     try:
         db.delete("event_results", f"event_id=eq.{ev_id}&ineligible=eq.true")
-        rows = []
-        for name, i in inelig.items():
-            tot = i["total_ms"] if i["done"] else None
-            rows.append({
-                "event_id": ev_id, "championship_id": championship_id,
-                "driver_name": name, "driver_id": i["driver_id"], "position": None,
-                "vehicle": i["vehicle"], "platform": i["platform"],
-                "total_time_ms": None, "time": ms_to_display(tot) if tot else "—",
-                "stages_completed": i["done"], "is_dnf": False,
-                "base_points": 0, "cr_multiplier": 1.0, "cr_points": 0, "bonus_points": 0, "total_points": 0,
-                "is_invalid": True, "ineligible": True, "hyp_position": None, "hyp_points": None,
-            })
         for b in range(0, len(rows), 50):
             db.upsert("event_results", rows[b:b + 50], on_conflict="id")
     except Exception as e:
-        log(f"      ⚠ 'Not eligible'-Zeilen nicht geschrieben (SQL ineligible_drivers.sql ausgefuehrt?): {e}")
+        log(f"      ⚠ Privateer-Zeilen nicht geschrieben (SQL ineligible_drivers.sql ausgefuehrt?): {e}")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -761,27 +826,38 @@ def sync_event(db: SupabaseClient, client,
         if stage_specs else {}
     )
 
-    # Phase B2: Nicht angemeldete Fahrer (nur Championships mit Anmeldeliste, s. _eligible_names)
-    # werden vor JEDER Berechnung entfernt: kein Platz, keine Punkte, niemand rutscht ihretwegen
-    # nach hinten. Sie landen nur als 'not eligible'-Zeile unten in der Ergebnisliste.
-    inelig: dict = {}
+    # Phase B2: Nicht angemeldete Fahrer (nur Championships mit Anmeldeliste, s. _eligible_names) sind PRIVATEERS.
+    # Sie werden vor JEDER Team-Berechnung entfernt: kein Platz im Team-Feld, keine Team-Punkte, niemand rutscht
+    # ihretwegen nach hinten. Gerankt werden sie nur untereinander (s. _privateer_rows).
+    priv_entries: dict = {}     # lb_id -> [Eintraege]
     if eligible:
         for lb_id in list(leaderboards):
             keep = []
             for e in leaderboards[lb_id]:
                 nm = (e.get("displayName") or "")
                 if nm and nm.strip().casefold() not in eligible:
-                    i = inelig.setdefault(nm, {"driver_id": e.get("ssid", ""), "vehicle": e.get("vehicle", ""),
-                                               "platform": str(e.get("platform", "")), "total_ms": 0, "done": 0})
-                    t_ms = time_str_to_ms(e.get("time", ""))
-                    if t_ms is not None:
-                        i["total_ms"] += t_ms
-                        i["done"] += 1
+                    priv_entries.setdefault(lb_id, []).append(e)
                 else:
                     keep.append(e)
             leaderboards[lb_id] = keep
-        if inelig:
-            log(f"      🚫 Nicht angemeldet, nicht gewertet: {', '.join(sorted(inelig))}")
+        if priv_entries:
+            names = sorted({(e.get("displayName") or "") for v in priv_entries.values() for e in v})
+            log(f"      🏁 Privateers (eigene Wertung): {', '.join(names)}")
+
+    def _priv_rows():
+        if not priv_entries:
+            return []
+        lists = []
+        for _i, stg, lb in stage_specs:
+            ents = priv_entries.get(lb)
+            if not ents:
+                continue
+            ents = sorted(ents, key=lambda e: (time_str_to_ms(e.get("time", "")) is None, time_str_to_ms(e.get("time", "")) or 0))
+            lists.append((stage_max_ms(((stg or {}).get("stageSettings") or {}).get("distance")),
+                          [{"key": (e.get("displayName", ""), None), "time_ms": time_str_to_ms(e.get("time", "")),
+                            "driver_id": e.get("ssid", ""), "vehicle": e.get("vehicle", ""),
+                            "platform": e.get("platform", "")} for e in ents]))
+        return _privateer_rows(ev_id, championship_id, lists, car_ratings)
 
     # Phase C: Ergebnisse in Original-Reihenfolge verarbeiten (Logging + DB-
     # Writes) — unabhängig davon, in welcher Reihenfolge die parallelen
@@ -797,8 +873,9 @@ def sync_event(db: SupabaseClient, client,
         else:
             log(f"        Stage {i} ({stage_name}): no entries yet")
 
-        # Write stage results
-        if not test and entries:
+        # Write stage results (Team-Feld; Privateers mit stage_position 0, damit sie in keiner Stage-Statistik zaehlen)
+        priv_here = priv_entries.get(lb_id, [])
+        if not test and (entries or priv_here):
             stage_rows = []
             for rank, entry in enumerate(entries, start=1):
                 t_str = entry.get("time", "")
@@ -816,6 +893,17 @@ def sync_event(db: SupabaseClient, client,
                     "stage_position":  rank,
                     "is_dnf":          dnf,
                     "platform":        str(entry.get("platform", "")),
+                })
+            _mx = stage_max_ms((stage.get("stageSettings") or {}).get("distance"))
+            for entry in priv_here:
+                t_str = entry.get("time", "")
+                t_ms  = time_str_to_ms(t_str)
+                stage_rows.append({
+                    "stage_id": stage_id, "event_id": ev_id, "championship_id": championship_id,
+                    "driver_name": entry.get("displayName", ""), "driver_id": entry.get("ssid", ""),
+                    "vehicle": entry.get("vehicle", ""), "time_ms": t_ms, "time_str": t_str,
+                    "stage_position": 0, "is_dnf": is_dnf_ms(t_ms, _mx),
+                    "platform": str(entry.get("platform", "")),
                 })
 
             try:
@@ -844,8 +932,8 @@ def sync_event(db: SupabaseClient, client,
 
     if not driver_info:
         log("      ℹ No drivers found across all stages.")
-        if inelig and not test:
-            _write_ineligible_rows(db, ev_id, championship_id, inelig)
+        if priv_entries and not test:
+            _write_ineligible_rows(db, ev_id, championship_id, _priv_rows())
         return False
 
     # Sum times per driver; DNF/Finisher decided ONLY by the driver's status
@@ -1049,8 +1137,8 @@ def sync_event(db: SupabaseClient, client,
                       event_rows[batch_start:batch_start+50],
                       on_conflict="id")
             time.sleep(0.1)
-    if inelig and not test:
-        _write_ineligible_rows(db, ev_id, championship_id, inelig)
+    if priv_entries and not test:
+        _write_ineligible_rows(db, ev_id, championship_id, _priv_rows())
 
     # ── 5. Ensure drivers exist in drivers table ──────────────────────────────
     # Egress-Fix (Session 10): statt der KOMPLETTEN drivers-Tabelle (2200+
@@ -1496,6 +1584,35 @@ def _mc_merge_event(db: "SupabaseClient", main: dict, main_ev: dict,
             if no in entries_by_stage:
                 entries_by_stage[no].append({**r, "_src": pev["championship_id"]})
 
+    # Teilnahmeberechtigung (Teamed): Nicht angemeldete Fahrer (egal in welcher Klasse) sind PRIVATEERS. Sie werden
+    # VOR jeder Team-Berechnung entfernt (kein Platz, keine Team-Punkte, niemand rutscht ihretwegen nach hinten) und
+    # nur untereinander gerankt (_privateer_rows). Ohne Anmeldeliste: kein Filter.
+    eligible = _eligible_names(db, champ_id)
+    priv_by_stage: dict = {}
+    if eligible:
+        for no in list(entries_by_stage):
+            keep = []
+            for r in entries_by_stage[no]:
+                nm = (r.get("driver_name") or "")
+                if nm and nm.strip().casefold() not in eligible:
+                    priv_by_stage.setdefault(no, []).append(r)
+                else:
+                    keep.append(r)
+            entries_by_stage[no] = keep
+        if priv_by_stage:
+            names = sorted({r["driver_name"] for v in priv_by_stage.values() for r in v})
+            log(f"      🏁 Privateers (eigene Wertung): {', '.join(names)}")
+
+    def _priv_rows():
+        lists = []
+        for no in sorted(priv_by_stage):
+            ents = sorted(priv_by_stage[no], key=lambda r: (r.get("time_ms") is None, r.get("time_ms") or 0))
+            lists.append((stage_max_ms(dist_by_no.get(no)),
+                          [{"key": (r["driver_name"], r["_src"]), "time_ms": r.get("time_ms"),
+                            "driver_id": r.get("driver_id", ""), "vehicle": r.get("vehicle", ""),
+                            "platform": r.get("platform", "")} for r in ents]))
+        return _privateer_rows(ev_id, champ_id, lists, car_ratings, rule)
+
     # Pro Stage: gemeinsam nach Zeit sortieren
     stage_data = []   # [(stage_no, [rows sortiert])]
     for no in sorted(entries_by_stage):
@@ -1506,6 +1623,8 @@ def _mc_merge_event(db: "SupabaseClient", main: dict, main_ev: dict,
         stage_data.append((no, rows))
 
     if not stage_data:
+        if priv_by_stage and not test:
+            _write_ineligible_rows(db, ev_id, champ_id, _priv_rows())
         return False
 
     # Event-Ergebnis je (Fahrer, Herkunft) — gleiche Logik wie sync_event():
@@ -1600,6 +1719,15 @@ def _mc_merge_event(db: "SupabaseClient", main: dict, main_ev: dict,
                 "stage_position":  pos,
                 "is_dnf":          r.get("is_dnf", False),
                 "platform":        r.get("platform", ""),
+                "src_championship_id": r["_src"],
+            })
+    for no, rows in priv_by_stage.items():
+        for r in rows:
+            stage_rows_out.append({
+                "stage_id": stage_id_by_no[no], "event_id": ev_id, "championship_id": champ_id,
+                "driver_name": r["driver_name"], "driver_id": r.get("driver_id", ""), "vehicle": r.get("vehicle", ""),
+                "time_ms": r.get("time_ms"), "time_str": r.get("time_str", ""), "stage_position": 0,
+                "is_dnf": r.get("is_dnf", False), "platform": r.get("platform", ""),
                 "src_championship_id": r["_src"],
             })
     bonus_per_win = get_stage_bonus_points_for(champ_id)
@@ -1704,6 +1832,9 @@ def _mc_merge_event(db: "SupabaseClient", main: dict, main_ev: dict,
         db.upsert("event_results", event_rows[i:i+50], on_conflict="id")
         time.sleep(0.05)
 
+    if priv_by_stage:
+        _write_ineligible_rows(db, ev_id, champ_id, _priv_rows())
+
     # Partner-Ergebnisse entfernen (nur event_results — Rohdaten in stage_results bleiben)
     for pid in partner_event_ids:
         try:
@@ -1785,6 +1916,71 @@ def _mc_club_roles(db: "SupabaseClient"):
             if r.get("club_id"):
                 partner_clubs.add(str(r["club_id"]))
     return main_clubs, partner_clubs
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  FLAGS ("gelbe Karte", Teamed): zu viele verpasste Events als Teammitglied
+# ─────────────────────────────────────────────────────────────────────────────
+#  Regel: Gratis-Events = Events - best_of_events (ohne best_of: 1). Jedes weitere verpasste Event = 1 Flag.
+#  Berechnet erst, wenn ALLE Events der Championship beendet sind (Status 2). Wer in einer Championship alle
+#  Events gefahren ist (als Teammitglied ODER als Privateer), dessen aelteren Flags werden erledigt (cleared_by).
+#  Ab 2 aktiven Flags kommt eine neue Anmeldung "on hold" (team_signup.py) und muss im Admin freigegeben werden.
+#  Voraussetzung (SQL, einmalig): driver_flags.sql
+
+def update_driver_flags(db: "SupabaseClient", test: bool = False):
+    from datetime import date, timedelta
+    try:
+        team_champs = sorted({t["championship_id"] for t in db.select_all("teams", "select=championship_id")
+                              if t.get("championship_id")})
+    except Exception:
+        return
+    cutoff = (date.today() - timedelta(days=14)).isoformat()
+    for cid in team_champs:
+        try:
+            evs = db.select_all("events", f"championship_id=eq.{cid}&select=id,status,end_date")
+            if not evs or any(e.get("status") != 2 for e in evs):
+                continue                      # Saison laeuft noch
+            last_end = max((e.get("end_date") or "") for e in evs)
+            have = db.select("driver_flags", f"championship_id=eq.{cid}&select=driver_name&limit=1")
+            if have and last_end and last_end[:10] < cutoff:
+                continue                      # alt und schon berechnet
+            meta = db.select("championships", f"id=eq.{cid}&select=best_of_events")
+            best_of = (meta[0].get("best_of_events") if meta else None) or None
+            n = len(evs)
+            free = max(0, n - best_of) if best_of else 1
+            ev_ids = {e["id"] for e in evs}
+            members = set()
+            for t in db.select_all("teams", f"championship_id=eq.{cid}&select=team_members(driver_name)"):
+                members |= {m["driver_name"] for m in (t.get("team_members") or []) if m.get("driver_name")}
+            driven: dict = {}
+            privateers = set()
+            for r in db.select_all("event_results", f"championship_id=eq.{cid}&select=driver_name,event_id,ineligible"):
+                if r.get("event_id") in ev_ids and r.get("driver_name"):
+                    driven.setdefault(r["driver_name"], set()).add(r["event_id"])
+                    if r.get("ineligible"):
+                        privateers.add(r["driver_name"])
+            rows, full = [], set()
+            for name in sorted(members):
+                missed = n - len(driven.get(name, set()))
+                rows.append({"championship_id": cid, "driver_name": name, "events_total": n, "missed": missed,
+                             "free": free, "flags": max(0, missed - free),
+                             "computed_at": datetime.now(timezone.utc).isoformat()})
+                if missed == 0:
+                    full.add(name)
+            full |= {nm for nm in privateers if nm not in members and len(driven.get(nm, set())) >= n}
+            log(f"  🟨 Flags {cid}: {n} Events, best_of={best_of}, gratis={free} — "
+                f"{sum(1 for r in rows if r['flags'] > 0)} Fahrer mit Flag(s), {len(full)} Fahrer 'alle Events gefahren'")
+            if test:
+                continue
+            if rows:
+                db.upsert_all("driver_flags", rows, on_conflict="championship_id,driver_name")
+            for name in sorted(full):
+                # aeltere Flags erledigt (nur andere Championships; Zeilen dieser Saison bleiben)
+                db.patch("driver_flags",
+                         f"driver_name=eq.{quote(name, safe='')}&cleared_by=is.null&flags=gt.0&championship_id=neq.{cid}",
+                         {"cleared_by": cid})
+        except Exception as ex:
+            log(f"  ⚠ Flags {cid} fehlgeschlagen (driver_flags.sql ausgefuehrt?): {ex}")
 
 
 def sync_multiclass(db: "SupabaseClient", test: bool = False, remerge_all: bool = False,
@@ -2065,6 +2261,12 @@ def main():
                         merged_clubs=mc_merged if not test_mode else None)
     except Exception as ex:
         log(f"  ⚠ Multiclass merge failed: {ex}")
+
+    # Flags (Teamed): nach dem letzten Event einer Saison berechnen
+    try:
+        update_driver_flags(db, test=test_mode)
+    except Exception as ex:
+        log(f"  ⚠ Flags failed: {ex}")
 
     print()
     print("=" * 60)
