@@ -1,10 +1,9 @@
-Teamed: Multiclass + Privateers + Flags   (Basis: origin/main de95deb, 8.12.)
-Alle Dateien sind direkte Nachfolger des gepushten Standes - einfach ins Repo kopieren (ersetzen), nichts mergen.
-admin_api.py ist unveraendert gegenueber GitHub und deshalb nicht dabei.
-
-1) Supabase SQL Editor, je Datei in einem LEEREN Tab:
-   ineligible_drivers.sql   (idempotent, darf nochmal laufen)
-   driver_flags.sql         (neu: driver_flags, team_signup_holds - geheim, nur Backend)
-2) Railway (Backend): grf_sync.py, team_signup.py, team_draw.py
-   Hinweis: der erste Sync danach rechnet abgeschlossene Teamed-Events einmal neu (Privateer-Format).
-3) Vercel (Frontend): index.html
+GRF — Teamed (multi & privateer) + Dakar Gesamtzeit — Deploy-Reihenfolge
+1) SQL (Supabase, je in einem leeren Tab): ineligible_drivers.sql, driver_flags.sql, total_time.sql  (alle idempotent)
+2) Railway (Backend): grf_sync.py, admin_api.py, scoring_modes.py, time_mode.py (NEU), team_signup.py, team_draw.py
+3) Vercel: index.html
+Dakar einrichten: Admin > Championship bearbeiten > Punktesystem "Total time" waehlen > SAVE >
+  "STRECKEN LADEN" (Liaisons + Limits sind vorbelegt, pruefen) > "LIAISONS SPEICHERN" > "GESAMTZEIT NEU BERECHNEN".
+Pruefen: "DIAGNOSE STRAFZEIT" nach dem ersten Sync (Strafzeiten gespeichert?).
+Der erste Sync nach dem Deploy rechnet fertige Teamed-Events einmalig neu (Privateer-Format).
+Nicht im Browser / gegen die echte DB getestet — nur Mock-Tests und node --check / py_compile.

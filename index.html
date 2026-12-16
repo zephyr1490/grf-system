@@ -2539,6 +2539,18 @@ textarea.inp-std { resize:vertical; }
                   <button type="button" class="btn-gray" onclick="csScoringPreview()" title="Rechnet mit dem gewählten Punktesystem, speichert nichts">VORSCHAU</button>
                 </div>
                 <div id="cs-e-scoring-status" style="font-size:10px;color:#888;margin-top:6px;"></div>
+                <!-- GESAMTZEIT (Paris-Dakar): Liaison-Markierung + Zeitlimits, nur bei gespeichertem Modus "total_time" -->
+                <div id="cs-e-time-panel" style="display:none; border-top:1px solid #2a2a2a; margin-top:10px; padding-top:8px;">
+                  <div style="font-size:11px;color:#bbb;margin-bottom:6px;">GESAMTZEIT — Liaisons &amp; Zeitlimits (Limit = Referenzzeit +20 %, Format m:ss.mmm). Maximalzeit je Stage kommt automatisch aus der Streckenlänge.</div>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
+                    <button type="button" class="btn-gray" onclick="csTimeLoad()">STRECKEN LADEN</button>
+                    <button type="button" class="btn-gray" onclick="csTimeSave()">LIAISONS SPEICHERN</button>
+                    <button type="button" class="btn-gray" onclick="csTimeRecompute()">GESAMTZEIT NEU BERECHNEN</button>
+                    <button type="button" class="btn-gray" onclick="csTimeDiag()">DIAGNOSE STRAFZEIT</button>
+                  </div>
+                  <div id="cs-e-time-list" style="font-size:12px;"></div>
+                  <div id="cs-e-time-status" style="font-size:10px;color:#888;margin-top:6px;"></div>
+                </div>
               </div>
               <!-- MULTICLASS: verknüpft Partner-Clubs/-Championships; deren Zeiten werden mit dieser
                    (Haupt-)Championship zu EINER Wertung zusammengeführt (Sync-Merge, s. grf_sync.py) -->
@@ -3694,7 +3706,7 @@ async function _archData(p, champ) {
   const wantTeams = p !== 'club';
   const [events, results, teams] = await Promise.all([
     sb('events', `select=id,round_number,location,name&championship_id=eq.${q}&order=round_number.asc`),
-    sbAll('event_results', `select=driver_name,vehicle,total_points,event_id,is_dnf,is_invalid,ineligible,hyp_points,position,time&championship_id=eq.${q}&order=event_id.asc`),
+    sbAll('event_results', `select=driver_name,vehicle,total_points,event_id,is_dnf,is_invalid,ineligible,hyp_points,position,time${isTimeChamp(champ) ? ',total_time_ms' : ''}&championship_id=eq.${q}&order=event_id.asc`),
     wantTeams ? sb('teams', `championship_id=eq.${q}&select=id,name,color,team_members(driver_name)`) : Promise.resolve([]),
   ]);
   const d = { events, results: results.filter(r => !r.is_invalid), priv: results.filter(r => r.ineligible), teams, standings: null };
@@ -3709,8 +3721,10 @@ async function archiveShow(p) {
   try {
     const d = await _archData(p, champ);
     if (st.selected !== champ.id) return;                       // inzwischen andere Season gewählt
-    let computed = p !== 'club';
-    if (p === 'club') {
+    const timeMode = isTimeChamp(champ);
+    if (timeMode && d.timeHtml == null) d.timeHtml = await timeStandingsHtml(champ.id);
+    let computed = p !== 'club' && !timeMode;
+    if (p === 'club' && !timeMode) {
       const scoring = CLUB_SCORING_INFO[String(st.clubId)];
       computed = !!scoring && await scoringApplies(scoring, champ);
       if (!computed && !d.standings) {
@@ -3718,7 +3732,7 @@ async function archiveShow(p) {
           `select=driver_name,points_accumulated&championship_id=eq.${encodeURIComponent(champ.id)}&order=points_accumulated.desc`);
       }
     }
-    if (!d.results.length && !(d.standings && d.standings.length)) {
+    if (!d.results.length && !(d.standings && d.standings.length) && !timeMode) {
       $(p + '-arch-viewbtns').innerHTML = '';
       box.innerHTML = '<div class="empty"><div class="empty-title">NO RESULTS STORED</div></div>';
       return;
@@ -3726,7 +3740,8 @@ async function archiveShow(p) {
     $(p + '-arch-viewbtns').innerHTML =
       ['standings', 'results'].map(v =>
         `<button class="ev-btn${st.view === v ? ' active' : ''}" onclick="_archSetView('${p}','${v}')">${v === 'standings' ? 'Standings' : 'Results'}</button>`).join(' ');
-    box.innerHTML = st.view === 'results' ? _archResultsHtml(p, d, computed, st) : _archStandingsHtml(p, champ, d, computed);
+    box.innerHTML = st.view === 'results' ? _archResultsHtml(p, d, computed, st, timeMode)
+      : timeMode ? d.timeHtml : _archStandingsHtml(p, champ, d, computed);
     const evSel = box.querySelector('select.arch-ev');
     if (evSel) evSel.onchange = e => { st.event = e.target.value; archiveShow(p); };
   } catch (err) {
@@ -3800,7 +3815,7 @@ function _archStandingsHtml(p, champ, d, computed) {
   return html;
 }
 
-function _archResultsHtml(p, d, computed, st) {
+function _archResultsHtml(p, d, computed, st, timeMode) {
   const evs = d.events.filter(e => d.results.some(r => r.event_id === e.id));
   if (!evs.length) return '<div class="empty"><div class="empty-title">NO RESULTS STORED</div></div>';
   if (!st.event || !evs.some(e => e.id === st.event)) st.event = evs[0].id;
@@ -3810,7 +3825,7 @@ function _archResultsHtml(p, d, computed, st) {
     .sort((a, b) => (a.is_dnf ? 1 : 0) - (b.is_dnf ? 1 : 0) || (a.position || 999) - (b.position || 999))
     .map((r, i) => `<tr${r.is_dnf ? ' style="opacity:.55"' : ''}><td class="${r.is_dnf ? '' : rankClass(i)}">${r.is_dnf ? 'DNF' : String(r.position || i + 1).padStart(2, '0')}</td>
       <td>${escapeHtml(r.driver_name)}</td><td style="font-size:12px;color:#aaa;">${escapeHtml(r.vehicle || '—')}</td>
-      <td>${fmtStageTime(r.time) || '—'}</td>${computed ? `<td class="ev" style="color:var(--green);">${fmtPts(r.total_points)}</td>` : ''}</tr>`).join('');
+      <td>${timeMode && r.total_time_ms != null ? fmtHMS(r.total_time_ms) : (fmtStageTime(r.time) || '—')}</td>${computed ? `<td class="ev" style="color:var(--green);">${fmtPts(r.total_points)}</td>` : ''}</tr>`).join('');
   return sel + _archTable(`<th>#</th><th>DRIVER</th><th>VEHICLE</th><th>TIME</th>${computed ? '<th>PTS</th>' : ''}`, rows);
 }
 
@@ -4073,7 +4088,47 @@ const SCORING_MODES = {
     positionPoints: [20, 16, 14, 12, 10, 8, 6, 5, 4, 3, 2, 1, 0],
     dnfPoints: 0, stageBonusPoints: 0, powerStageMultiplier: 2,
   },
+  // Gesamtzeit-Wertung (Paris–Dakar): keine Punkte, niedrigste Gesamtzeit gewinnt (Rechnung: time_mode.py / grf_sync.py)
+  total_time: {
+    label: 'Total time — lowest time wins (SS ÷ CR + penalties + max times, no points)',
+    perStage: false, timeBased: true,
+    positionPoints: [0], dnfPoints: 0, stageBonusPoints: 0, powerStageMultiplier: 1,
+  },
 };
+
+// ── Gesamtzeit-Wertung: Formatierung + Standings-Tabelle ──────────────
+const isTimeChamp = champ => !!(champ && champ.scoring_mode && SCORING_MODES[champ.scoring_mode]?.timeBased);
+function fmtHMS(ms) {
+  if (ms == null || isNaN(ms)) return '—';
+  const t = Math.round(ms / 100);                          // Zehntelsekunden
+  const h = Math.floor(t / 36000), m = Math.floor(t / 600) % 60, sec = Math.floor(t / 10) % 60, d = t % 10;
+  return `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${d}`;
+}
+const fmtMinSec = ms => { const s = Math.round((ms || 0) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+// Offizielle Standings gibt es erst, wenn ein Event (Location) geschlossen ist; offene Events zeigen nur das Event-Ergebnis.
+async function timeStandingsHtml(champId) {
+  try {
+    const q = encodeURIComponent(champId);
+    const [rows, evs] = await Promise.all([
+      sbAll('championship_standings', `select=driver_name,rank,total_time_ms,car_penalty_ms,events_counted,finisher&championship_id=eq.${q}&order=rank.asc`),
+      sb('events', `select=id,status&championship_id=eq.${q}`),
+    ]);
+    const closed = evs.filter(e => e.status === 2).length;
+    const note = `<div style="font-size:11px;color:#777;padding:4px 2px 8px;">${closed} of ${evs.length} locations closed. Standings are official once a location has closed; open locations show the event result only. A missed location counts its maximum times; each additional car adds 10:00.</div>`;
+    if (!rows.length) return `<div class="empty"><div class="empty-title">NO STANDINGS YET</div><div class="empty-sub">Standings appear once the first location has closed.</div></div>${note}`;
+    const best = rows[0].total_time_ms;
+    const body = rows.map((r, i) => `<tr><td class="${rankClass((r.rank || i + 1) - 1)}">${String(r.rank || i + 1).padStart(2, '0')}</td>
+      <td>${escapeHtml(r.driver_name)}${r.finisher ? ' <span style="color:var(--green);font-size:10px;letter-spacing:1px;" title="Dakar finisher">FINISHER</span>' : ''}</td>
+      <td style="font-size:12px;color:#aaa;">${r.events_counted ?? '—'}/${closed}</td>
+      <td style="font-size:12px;color:#aaa;">${r.car_penalty_ms ? '+' + fmtMinSec(r.car_penalty_ms) : '—'}</td>
+      <td class="ev" style="color:var(--green);font-weight:bold;">${fmtHMS(r.total_time_ms)}</td>
+      <td style="font-size:12px;color:#888;">${i === 0 ? '—' : '+' + fmtHMS(r.total_time_ms - best)}</td></tr>`).join('');
+    return note + `<div style="overflow-x:auto;"><table class="standings-table"><thead><tr><th>#</th><th>DRIVER</th><th>LOC.</th><th>CARS</th><th>TOTAL TIME</th><th>GAP</th></tr></thead><tbody>${body}</tbody></table></div>`;
+  } catch (e) {
+    console.error('[timeStandingsHtml]', e);
+    return '<div class="empty"><div class="empty-title">ERROR</div><div class="empty-sub">Could not load the standings (total_time.sql run?).</div></div>';
+  }
+}
 
 // Startdatum der Start-Championship (gecacht) und Prüfung, ob eine
 // Championship das eigene Punktesystem nutzt.
@@ -4100,6 +4155,7 @@ async function scoringModeFor(scoring, champ) {
     ? scoring.mode : null;
 }
 async function scoringApplies(scoring, champ) {
+  if (isTimeChamp(champ)) return false;           // Gesamtzeit: keine Punkte-Spalten
   return !!(await scoringModeFor(scoring, champ));
 }
 
@@ -4750,6 +4806,10 @@ async function loadClubStandings(clubId) {
     return;
   }
 
+  if (isTimeChamp(_clubDetailChamp)) {
+    setHTML('cd-standings-list', await timeStandingsHtml(_clubDetailChampId));
+    return;
+  }
   try {
     const rows = await sbAll('championship_standings',
       `select=driver_name,points_accumulated&championship_id=eq.${encodeURIComponent(_clubDetailChampId)}&order=points_accumulated.desc`
@@ -4925,6 +4985,14 @@ async function renderClubRules(clubId) {
     return;
   }
 
+  if (m.timeBased) {
+    container.innerHTML = `<p style="margin:0 0 10px;">This championship is decided on <strong style="color:var(--white);">total time</strong> — no points. The lowest total time wins.</p>
+      <p style="margin:0 0 6px;"><strong style="color:var(--white);">Special stages:</strong> (time − game penalty) ÷ CR + game penalty. Game penalties are not divided by the CR.</p>
+      <p style="margin:0 0 6px;"><strong style="color:var(--white);">Liaisons:</strong> driving time does not count; you only pay game penalties and time over the limit, never more than the maximum time of the stage.</p>
+      <p style="margin:0 0 6px;"><strong style="color:var(--white);">Not finished / missed stages:</strong> the maximum time of the stage, without CR.</p>
+      <p style="margin:0;"><strong style="color:var(--white);">Cars:</strong> the first car is free, every further car adds 10:00.</p>`;
+    return;
+  }
   const mult = m.powerStageMultiplier || 1;
   const posRows = m.positionPoints.map((pts, i) => {
     const isLast = i + 1 === m.positionPoints.length;
@@ -5398,6 +5466,7 @@ let _themedChampId       = null;  // aktuelle championship_id (club 23799)
 let _themedActiveEventId = null;  // aktives Event im Selector
 let _themedStatsLoaded   = false; // Egress-schonend: Stats nur einmal pro Seitenbesuch laden, s. showSubTab()
 let _themedEvents        = [];    // alle Events der Championship (sortiert nach round_number)
+let _themedTimeMode      = false;  // Gesamtzeit-Wertung (scoring_mode total_time): Zeit statt Punkte
 
 /**
  * Einstiegspunkt: wird bei showPage('themed') aufgerufen.
@@ -5429,6 +5498,7 @@ async function loadThemedResults() {
     }
 
     _themedChampId = champ.id;
+    _themedTimeMode = isTimeChamp(champ);
 
     // 2. Championship Hero befüllen — Titel zeigt jetzt den Club-Namen
     // statt dem generischen RaceNet-Championship-Namen ("Championship" für
@@ -5535,6 +5605,9 @@ async function _fetchAndRenderResults(eventId) {
   if (!eventId) return;
 
   setText('themed-results-hdr', 'RESULTS — LOADING…');
+  { const th = document.querySelector('#themed-results-tbody')?.closest('table')?.querySelector('thead tr');
+    if (th) th.innerHTML = _themedTimeMode ? '<th>#</th><th>DRIVER</th><th>VEHICLE</th><th>TIME</th><th></th><th>CR</th><th>TOTAL TIME</th>'
+                                           : '<th>#</th><th>DRIVER</th><th>VEHICLE</th><th>TIME</th><th>BASE</th><th>×CR</th><th>TOTAL</th>'; }
   setHTML('themed-results-tbody', emptyRow(7, 'LOADING…'));
   setHTML('themed-results-slim-tbody', emptyRow(4, 'LOADING…'));
 
@@ -5643,9 +5716,9 @@ async function _fetchAndRenderResults(eventId) {
           <td data-label="DRIVER">${escapeHtml(r.driver_name) || '—'}</td>
           <td style="font-size:12px;color:#aaa;" data-label="VEHICLE">${escapeHtml(r.vehicle) || '—'}</td>
           <td data-label="TIME">${fmtStageTime(r.time) || '—'}</td>
-          <td data-label="BASE">${inval ? '—' : (r.base_points ?? '—')}</td>
+          <td data-label="BASE">${inval || _themedTimeMode ? '—' : (r.base_points ?? '—')}</td>
           <td class="ev" data-label="×CR">${inval ? '—' : crStr}</td>
-          <td class="ev" style="color:var(--green);" data-label="TOTAL">${inval ? `(${r.hyp_points != null ? fmtPts(r.hyp_points) : '—'})` : fmtPts(r.total_points)}</td>
+          <td class="ev" style="color:var(--green);" data-label="TOTAL">${_themedTimeMode ? (r.total_time_ms != null ? fmtHMS(r.total_time_ms) : '—') : inval ? `(${r.hyp_points != null ? fmtPts(r.hyp_points) : '—'})` : fmtPts(r.total_points)}</td>
         </tr>${stageRow}`;
     }).join('');
 
@@ -5671,13 +5744,13 @@ async function _fetchAndRenderResults(eventId) {
             <td class="${inval ? '' : rankClass((r.position || i + 1) - 1)}">${posStr}</td>
             <td>${escapeHtml(r.driver_name) || '—'}</td>
             <td style="font-size:12px;color:#aaa;">${escapeHtml(r.vehicle) || '—'}</td>
-            <td class="ev" style="color:var(--green);">${inval ? `(${r.hyp_points != null ? fmtPts(r.hyp_points) : '—'})` : fmtPts(r.total_points)}</td>
+            <td class="ev" style="color:var(--green);">${_themedTimeMode ? (r.total_time_ms != null ? fmtHMS(r.total_time_ms) : '—') : inval ? `(${r.hyp_points != null ? fmtPts(r.hyp_points) : '—'})` : fmtPts(r.total_points)}</td>
           </tr>
           <tr class="slim-detail-row" id="${rowId}">
             <td colspan="4">
               <div class="slim-detail-inner">
                 <div class="slim-badge"><div class="slim-badge-lbl">TIME</div><div class="slim-badge-val">${fmtStageTime(r.time) || '—'}</div></div>
-                <div class="slim-badge"><div class="slim-badge-lbl">BASE</div><div class="slim-badge-val">${r.base_points ?? '—'}</div></div>
+                <div class="slim-badge"><div class="slim-badge-lbl">BASE</div><div class="slim-badge-val">${_themedTimeMode ? '—' : (r.base_points ?? '—')}</div></div>
                 <div class="slim-badge"><div class="slim-badge-lbl">×CR</div><div class="slim-badge-val">${crStr}</div></div>
               </div>
               ${stages.length ? `<div class="slim-detail-label">STAGE TIMES</div><div class="slim-detail-inner">${stageBadges}</div>` : ''}
@@ -7090,6 +7163,18 @@ async function loadStandings() {
   if (!_themedChampId) {
     // Championship noch nicht geladen — kurz warten und nochmal
     await loadThemedResults();
+  }
+
+  const _fullW = document.querySelector('#tab-standings .full-wrap'), _slimW = $('standings-slim-wrap');
+  let _tw = $('themed-time-standings');
+  if (!_tw && _fullW) { _tw = document.createElement('div'); _tw.id = 'themed-time-standings'; _tw.className = 'standings-wrap'; _fullW.parentNode.insertBefore(_tw, _fullW); }
+  if (_tw) _tw.style.display = _themedTimeMode ? '' : 'none';
+  if (_fullW) _fullW.style.display = _themedTimeMode ? 'none' : '';
+  if (_slimW) _slimW.style.display = _themedTimeMode ? 'none' : '';
+  if (_themedTimeMode && _tw) {
+    setText('standings-hdr', 'CHAMPIONSHIP STANDINGS — TOTAL TIME');
+    _tw.innerHTML = await timeStandingsHtml(_themedChampId);
+    return;
   }
 
   try {
@@ -10184,6 +10269,73 @@ async function csScoringLoad(c) {
     } catch (e) { setText('cs-e-scoring-status', `⚠ Club-Standard nicht ladbar: ${e.message}`); }
   }
   csScoringHint();
+  { const l = $('cs-e-time-list'); if (l) l.innerHTML = ''; setText('cs-e-time-status', ''); }
+  csTimePanelSync();
+}
+
+// ── GESAMTZEIT-ADMIN (Liaisons, Limits, Neuberechnung, Diagnose) ─────────────
+// Vorbelegung aus dem Dakar-Briefing (Referenz +20 %), per Teil des Streckennamens; alles editierbar.
+const DAKAR_L_DEFAULTS = {
+  'poggiola': 472882, 'serra di cuzzioli': 376292, 'bauxites': 477190, 'parnass': 456254, 'mosquito': 486002,
+  'mesa cuata': 655044, 'abai': 338566, 'moearaikoer': 421472, 'moi north': 350578, 'kingono': 323297,
+};
+function _csFmtLimit(ms) { if (ms == null) return ''; const m = Math.floor(ms / 60000), s = (ms % 60000) / 1000; return `${m}:${s.toFixed(3).padStart(6, '0')}`; }
+function _csParseLimit(t) {
+  const m = String(t || '').trim().match(/^(\d+):(\d{1,2})(?:\.(\d{1,3}))?$/);
+  return m ? (+m[1]) * 60000 + (+m[2]) * 1000 + Math.round(+('0.' + (m[3] || '0')) * 1000) : null;
+}
+function csTimePanelSync() {
+  const on = !!(_csScoringSaved && SCORING_MODES[_csScoringSaved]?.timeBased);
+  const pnl = $('cs-e-time-panel'); if (pnl) pnl.style.display = on ? '' : 'none';
+  if (on && !$('cs-e-time-list').innerHTML) csTimeLoad();
+}
+async function csTimeLoad() {
+  setText('cs-e-time-status', '⏳ Lade…');
+  try {
+    const r = await adminFetch(`/time/stages?championship_id=${encodeURIComponent(_csCurrentChampId)}`, null, 'GET');
+    const routes = {};                                          // je Streckenname einmal (gilt für alle Events)
+    r.events.forEach(e => e.stages.forEach(s => { if (s.route && !routes[s.route]) routes[s.route] = { ...s }; }));
+    const rows = Object.values(routes).map(s => {
+      const key = Object.keys(DAKAR_L_DEFAULTS).find(k => s.route.toLowerCase().includes(k));
+      const lim = s.limit_ms ?? (key ? DAKAR_L_DEFAULTS[key] : null);
+      const pre = !s.is_liaison && s.limit_ms == null && key;   // bekannt, aber noch nicht gespeichert → vorschlagen
+      return `<tr data-route="${escapeHtml(s.route)}"><td><input type="checkbox" class="cs-l-chk"${s.is_liaison || pre ? ' checked' : ''}></td>
+        <td>${escapeHtml(s.route)}</td><td style="color:#888;">${s.km ?? '—'} km</td>
+        <td style="color:#888;">max ${s.max_ms != null ? _csFmtLimit(s.max_ms).replace(/\.000$/, '') : '?'}</td>
+        <td><input class="inp-std cs-l-lim" style="width:110px;" value="${_csFmtLimit(lim)}" placeholder="m:ss.mmm"></td></tr>`;
+    }).join('');
+    $('cs-e-time-list').innerHTML = rows
+      ? `<table class="standings-table"><thead><tr><th>L</th><th>ROUTE</th><th>KM</th><th>MAX</th><th>LIMIT</th></tr></thead><tbody>${rows}</tbody></table>`
+      : 'Noch keine Stages mit Streckennamen.';
+    const missed = r.events.map(e => `${escapeHtml(e.name || '?')}: ${e.missed_ms != null ? fmtHMS(e.missed_ms).replace(/\.0$/, '') : '?'}`).join(' · ');
+    setText('cs-e-time-status', '');
+    $('cs-e-time-list').insertAdjacentHTML('beforeend', `<div style="font-size:10px;color:#777;margin-top:6px;">Kosten eines ausgelassenen Events (Summe Maximalzeiten): ${missed}</div>`);
+  } catch (e) { setText('cs-e-time-status', `❌ ${e.message}`); }
+}
+async function csTimeSave() {
+  const items = [...document.querySelectorAll('#cs-e-time-list tr[data-route]')].map(tr => {
+    const on = tr.querySelector('.cs-l-chk').checked;
+    return { route: tr.dataset.route, is_liaison: on, limit_ms: on ? _csParseLimit(tr.querySelector('.cs-l-lim').value) : null };
+  });
+  const bad = items.find(i => i.is_liaison && i.limit_ms == null);
+  if (bad) { setText('cs-e-time-status', `⚠ ${bad.route}: Limit im Format m:ss.mmm eintragen.`); return; }
+  try {
+    const r = await adminFetch('/time/liaisons', { championship_id: _csCurrentChampId, items });
+    setText('cs-e-time-status', `✓ ${r.routes} Strecke(n) gespeichert. Danach „GESAMTZEIT NEU BERECHNEN“.`);
+  } catch (e) { setText('cs-e-time-status', `❌ ${e.message}`); }
+}
+async function csTimeRecompute() {
+  if (!confirm('Alle Events dieser Championship in der Gesamtzeit neu berechnen (überschreibt die Event-Ergebnisse und Standings)?')) return;
+  setText('cs-e-time-status', '⏳ Berechne…');
+  try { await adminFetch('/time/recompute', { championship_id: _csCurrentChampId }); setText('cs-e-time-status', '✓ Neu berechnet.'); }
+  catch (e) { setText('cs-e-time-status', `❌ ${e.message}`); }
+}
+async function csTimeDiag() {
+  try {
+    const r = await adminFetch(`/time/diag?championship_id=${encodeURIComponent(_csCurrentChampId)}`, null, 'GET');
+    setText('cs-e-time-status', `Stage-Zeilen: ${r.rows} · mit Strafzeit-Wert: ${r.with_value} · davon Strafe > 0: ${r.with_penalty} (max ${Math.round(r.max_penalty_ms / 1000)} s)` +
+      (r.rows && !r.with_value ? ' — ⚠ keine Strafzeiten gespeichert (Sync nach total_time.sql noch nicht gelaufen?)' : ''));
+  } catch (e) { setText('cs-e-time-status', `❌ ${e.message}`); }
 }
 
 function csScoringHint() {
@@ -10578,7 +10730,7 @@ async function csSaveAll() {
         ...(_csScoringLoaded ? { scoring_mode: $('cs-e-scoring')?.value || '' } : {}),
       }
     });
-    if (_csScoringLoaded) { _csScoringSaved = $('cs-e-scoring')?.value || ''; csScoringHint(); }
+    if (_csScoringLoaded) { _csScoringSaved = $('cs-e-scoring')?.value || ''; csScoringHint(); csTimePanelSync(); }
   } catch (e) { errors.push(`Championship: ${e.message}`); }
 
   // 2) CR-Werte

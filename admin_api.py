@@ -10,6 +10,7 @@ Environment Variables (Railway):
 ════════════════════════════════════════════════════════════════════════════════
 """
 
+import urllib.parse
 import os, re, hmac, secrets, statistics, requests
 from datetime import datetime, timezone
 from flask import Flask, request, jsonify
@@ -1693,6 +1694,8 @@ def _scoring_compute(champ_id: str, mode_override=None) -> dict:
         gs._SCORING_SINCE_START.clear()
         mode = gs.resolve_scoring_mode(db, ch.get("club_id"), champ_id, ch.get("start_date"))
     cfg = SCORING_MODES.get(mode) if mode else None
+    if cfg and cfg.get("time_based"):
+        raise ValueError("Gesamtzeit-Modus: hier gibt es keine Punkte — 'GESAMTZEIT NEU BERECHNEN' benutzen.")
 
     results = sb_get_all("event_results", f"championship_id=eq.{champ_id}&select=*")
     srows   = sb_get_all("stage_results", f"championship_id=eq.{champ_id}&select=*") if results else []
@@ -1871,6 +1874,102 @@ def scoring_preview():
         "drivers": sorted(drivers.values(), key=lambda d: d["rank_new"]),
     })
 # <<< SCORING-MODES END
+
+
+# >>> TOTAL-TIME BEGIN — Gesamtzeit-Wertung (Paris-Dakar), s. time_mode.py / grf_sync.sync_time_mode()
+@app.route("/time/stages", methods=["GET"])
+@auth
+def time_stages():
+    """?championship_id= → Strecken je Event mit Liaison-Flag, Zeitlimit und Maximalzeit (aus der Streckenlaenge)."""
+    import grf_sync as gs
+    champ_id = request.args.get("championship_id", "")
+    if not valid_id(champ_id):
+        return jsonify({"error": "invalid championship_id"}), 400
+    try:
+        evs = sb_get_all("events", f"championship_id=eq.{champ_id}&select=id,name,location,round_number&order=round_number.asc")
+        sts = sb_get_all("stages", f"championship_id=eq.{champ_id}&select=event_id,stage_number,route_name,name,distance_km,"
+                                   f"is_liaison,liaison_limit_ms&order=stage_number.asc")
+        out = []
+        for e in evs:
+            rows = [s for s in sts if s["event_id"] == e["id"]]
+            mx = [gs.stage_max_ms(s.get("distance_km")) for s in rows]
+            out.append({"event_id": e["id"], "name": e.get("location") or e.get("name"), "round": e.get("round_number"),
+                        "missed_ms": None if any(m is None for m in mx) else sum(mx),
+                        "stages": [{"no": s["stage_number"], "route": s.get("route_name") or s.get("name"),
+                                    "km": s.get("distance_km"), "max_ms": m,
+                                    "is_liaison": bool(s.get("is_liaison")), "limit_ms": s.get("liaison_limit_ms")}
+                                   for s, m in zip(rows, mx)]})
+        return jsonify({"events": out})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/time/liaisons", methods=["POST"])
+@auth
+def time_liaisons():
+    """Body: {championship_id, items:[{route, is_liaison, limit_ms}]} — gilt fuer ALLE Stages der Championship
+    mit diesem Streckennamen (route_name), auch in kuenftigen Events nach dem naechsten Sync NICHT automatisch:
+    neue Events bitte erneut speichern."""
+    body = request.json or {}
+    champ_id = body.get("championship_id")
+    items = body.get("items")
+    if not valid_id(champ_id) or not isinstance(items, list):
+        return jsonify({"error": "championship_id and items required"}), 400
+    try:
+        n = 0
+        for it in items:
+            route = str(it.get("route") or "").strip()
+            if not route:
+                continue
+            lim = it.get("limit_ms")
+            is_l = bool(it.get("is_liaison"))
+            if lim is not None:
+                lim = int(lim)
+                if lim <= 0 or lim > 3_600_000:
+                    return jsonify({"error": f"invalid limit for {route}"}), 400
+            if is_l and lim is None:
+                return jsonify({"error": f"Liaison {route}: limit required"}), 400
+            q = f"championship_id=eq.{champ_id}&route_name=eq.{urllib.parse.quote(route, safe='')}"
+            sb_patch("stages", q, {"is_liaison": is_l, "liaison_limit_ms": lim if is_l else None})
+            n += 1
+        return jsonify({"ok": True, "routes": n})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/time/recompute", methods=["POST"])
+@auth
+def time_recompute():
+    """Body: {championship_id} — rechnet ALLE Events der Gesamtzeit-Championship neu und baut die Standings."""
+    import grf_sync as gs
+    champ_id = (request.json or {}).get("championship_id")
+    if not valid_id(champ_id):
+        return jsonify({"error": "invalid championship_id"}), 400
+    try:
+        ch = sb_get("championships", f"id=eq.{champ_id}&select=scoring_mode")
+        if not ch or not (SCORING_MODES.get(ch[0].get("scoring_mode")) or {}).get("time_based"):
+            return jsonify({"error": "Championship nutzt nicht den Modus Gesamtzeit (erst speichern)"}), 400
+        gs.sync_time_mode(gs.SupabaseClient(SUPABASE_URL, SUPABASE_SVC_KEY), only=champ_id, force=True)
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/time/diag", methods=["GET"])
+@auth
+def time_diag():
+    """?championship_id= → Pruefung der Strafzeit-Daten: wie viele Stage-Zeilen haben time_penalty_ms (Spalte/Sync ok?)."""
+    champ_id = request.args.get("championship_id", "")
+    if not valid_id(champ_id):
+        return jsonify({"error": "invalid championship_id"}), 400
+    try:
+        rows = sb_get_all("stage_results", f"championship_id=eq.{champ_id}&select=time_penalty_ms")
+        pen = [r["time_penalty_ms"] for r in rows if r.get("time_penalty_ms")]
+        return jsonify({"rows": len(rows), "with_value": sum(1 for r in rows if r.get("time_penalty_ms") is not None),
+                        "with_penalty": len(pen), "max_penalty_ms": max(pen) if pen else 0})
+    except Exception as e:
+        return jsonify({"error": f"{e} (total_time.sql ausgefuehrt?)"}), 500
+# <<< TOTAL-TIME END
 
 
 @app.route("/rules/save", methods=["POST"])

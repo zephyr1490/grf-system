@@ -26,6 +26,17 @@ STANDARD = "standard"
 _RALLY2_POINTS = [20, 16, 14, 12, 10, 8, 6, 5, 4, 3, 2, 1, 0]
 
 SCORING_MODES = {
+    # Gesamtzeit-Wertung (Paris-Dakar): keine Punkte, niedrigste Gesamtzeit gewinnt. Die Regeln stehen in
+    # time_mode.py, die Berechnung in grf_sync.sync_time_mode(). Die Punktefelder sind nur Platzhalter.
+    "total_time": {
+        "label": "Total time — lowest time wins (SS ÷ CR + penalties + max times, no points)",
+        "per_stage": False,
+        "time_based": True,
+        "position_points": [0],
+        "dnf_points": 0,
+        "stage_bonus_points": 0,
+        "power_stage_multiplier": 1,
+    },
     "rally2_event": {
         "label": "Rally2 — event result + stage wins (20-16-14…, +1 per stage win)",
         "per_stage": False,
