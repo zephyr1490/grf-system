@@ -7,9 +7,9 @@ nicht deployt/gepusht:** Teamed-Multiclass, Privateers, Flags, Gesamtzeit-Wertun
 Reihenfolge SQL → Railway → Vercel, s. Abschnitt "Stand 12/2026" ganz unten). Die Angaben zur Teamed-Anmeldephase
 weiter unten (Stand 28.11.) sind historisch.
 
-**Offen vor dem Teamed-Multiclass-Start:** Der Partner-Club für Teamed existiert noch nicht auf RaceNet. Sobald
-er angelegt ist: Club-ID in `HIDDEN_CLUB_IDS` (`index.html`) eintragen und in die beiden Club-Dropdowns im
-Championship Setup (`cs-nm-club`, `cs-rn-club`) aufnehmen — genauso wie bei 23834 (Themed-Partner).
+**Teamed-Partnerclub:** Club **41112** (angelegt 16.12.2026, Dummy-Account ist Admin). Steht in `HIDDEN_CLUB_IDS` und in
+den Club-Dropdowns des Championship Setup (`cs-nm-club`, `cs-rn-club`), wie 23834 beim Themed-Partner. Noch offen:
+Championship im Club anlegen und im Admin als Multiclass-Partner der Teamed-Championship eintragen.
 
 ## Stand 2026-11-28 (historisch)
 
@@ -844,7 +844,7 @@ leerem SQL-Tab) → Railway (`grf_sync.py`, `admin_api.py`, `scoring_modes.py`, 
 
 ### Teamed Multiclass + Privateers
 - Teamed nutzt dieselbe Multiclass-Mechanik wie Themed (`multiclass_partners`, `double_starter_rule`). Der
-  Partner-Club muss in `HIDDEN_CLUB_IDS` stehen (s. oben, noch offen: Club existiert nicht).
+  Partner-Club 41112 steht in `HIDDEN_CLUB_IDS`.
 - **Privateers:** Wer in keinem Team ist, kann jedes Event fahren. Gespeichert als `event_results`-Zeilen mit
   `ineligible = true` plus `hyp_position`/`hyp_points`; eigene Rangliste mit derselben Punktetabelle (P1 der Teams
   und ein eigenes P1 der Privateers). Nehmen Teams nie Plätze weg. Best-of gilt auch für sie, Loyalty (+50) ist

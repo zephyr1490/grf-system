@@ -2479,6 +2479,7 @@ textarea.inp-std { resize:vertical; }
               <option value="23799">GRF Themed (23799)</option>
               <option value="23834">GRF Themed 1980H2 (23834)</option>
               <option value="39230">GRF Teamed (39230)</option>
+              <option value="41112">GRF Teamed Partner (41112)</option>
             </select>
             <label class="inp-lbl">CHAMPIONSHIP NAME</label>
             <input id="cs-nm-name" type="text" placeholder="e.g. GRF Themed Season 5 — Golden Era" class="inp-std">
@@ -2500,6 +2501,7 @@ textarea.inp-std { resize:vertical; }
               <option value="23799">GRF Themed (23799)</option>
               <option value="23834">GRF Themed 1980H2 (23834)</option>
               <option value="39230">GRF Teamed (39230)</option>
+              <option value="41112">GRF Teamed Partner (41112)</option>
             </select>
             <button onclick="csRnLoadChamps()" class="btn-gray" style="width:100%;">▶ LOAD FROM RACENET</button>
             <div id="cs-rn-list" style="background:#111; border:1px solid #1a1a1a; min-height:120px; max-height:280px; overflow-y:auto; padding:4px;">
@@ -3946,8 +3948,8 @@ function computeClubStatus(events, today) {
 }
 
 // Partner-Club für Multiclass (läuft nur im Hintergrund) — nie anzeigen.
-// 23834 = "GRF Themed nr2" (Club-ID ist fix, der Name ändert sich).
-const HIDDEN_CLUB_IDS = ['23834'];
+// 23834 = "GRF Themed nr2", 41112 = Teamed-Partnerclub (Club-ID ist fix, der Name ändert sich).
+const HIDDEN_CLUB_IDS = ['23834', '41112'];
 const isHiddenClub = c => HIDDEN_CLUB_IDS.includes(String(c.club_id));
 
 /**
