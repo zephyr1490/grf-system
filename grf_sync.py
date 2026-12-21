@@ -337,6 +337,26 @@ def _has_penalty_col(db) -> bool:
     return _HAS_PENALTY_COL["v"]
 
 
+_HAS_ASSIST_COL: dict = {}
+
+
+def _has_assist_col(db) -> bool:
+    """True, wenn stage_results.assist_mask existiert (assists.sql ausgefuehrt). Wie _has_penalty_col: ein noch
+    nicht ausgefuehrtes SQL bricht den normalen Sync nie."""
+    if "v" not in _HAS_ASSIST_COL:
+        try:
+            db.select("stage_results", "select=assist_mask&limit=1")
+            _HAS_ASSIST_COL["v"] = True
+        except Exception:
+            _HAS_ASSIST_COL["v"] = False
+    return _HAS_ASSIST_COL["v"]
+
+
+# Strafe fuer Automatik/TC (time_mode.assist_penalty_ms): gilt ab dieser Runde (Paris-Dakar: Leg 1 nur Warnung,
+# ab Leg 2 automatisch fuer alle). Nur Gesamtzeit-Championships.
+ASSIST_PENALTY_FROM_ROUND = 2
+
+
 def get_base_points_for(position: int, is_dnf: bool, championship_id: str) -> int:
     """Wie get_base_points(), respektiert aber einen CUSTOM_SCORING-Override
     für die übergebene championship_id, falls vorhanden."""
@@ -918,6 +938,8 @@ def sync_event(db: SupabaseClient, client,
                 })
                 if _has_penalty_col(db):
                     stage_rows[-1]["time_penalty_ms"] = TM.penalty_to_ms(entry.get("timePenalty"))
+                if _has_assist_col(db):
+                    stage_rows[-1]["assist_mask"] = TM.assists_to_mask(entry.get("assists"))
             _mx = stage_max_ms((stage.get("stageSettings") or {}).get("distance"))
             for entry in priv_here:
                 t_str = entry.get("time", "")
@@ -929,6 +951,8 @@ def sync_event(db: SupabaseClient, client,
                     "stage_position": 0, "is_dnf": is_dnf_ms(t_ms, _mx),
                     "platform": str(entry.get("platform", "")),
                 })
+                if _has_assist_col(db):
+                    stage_rows[-1]["assist_mask"] = TM.assists_to_mask(entry.get("assists"))
 
             try:
                 db.delete("stage_results", f"stage_id=eq.{stage_id}")
@@ -1532,7 +1556,8 @@ MC_STAGE_COLS = ("stage_id,event_id,championship_id,driver_name,driver_id,vehicl
 
 
 def _mc_stage_cols(db) -> str:
-    return MC_STAGE_COLS + (",time_penalty_ms" if _has_penalty_col(db) else "")
+    return (MC_STAGE_COLS + (",time_penalty_ms" if _has_penalty_col(db) else "")
+            + (",assist_mask" if _has_assist_col(db) else ""))
 
 
 def _mc_loyalty_refs(db: "SupabaseClient", champ_id: str, round_number) -> dict:
@@ -1751,6 +1776,7 @@ def _mc_merge_event(db: "SupabaseClient", main: dict, main_ev: dict,
                 "platform":        r.get("platform", ""),
                 "src_championship_id": r["_src"],
                 **({"time_penalty_ms": r.get("time_penalty_ms")} if _has_penalty_col(db) else {}),
+                **({"assist_mask": r.get("assist_mask")} if _has_assist_col(db) else {}),
             })
     for no, rows in priv_by_stage.items():
         for r in rows:
@@ -1761,6 +1787,7 @@ def _mc_merge_event(db: "SupabaseClient", main: dict, main_ev: dict,
                 "is_dnf": r.get("is_dnf", False), "platform": r.get("platform", ""),
                 "src_championship_id": r["_src"],
                 **({"time_penalty_ms": r.get("time_penalty_ms")} if _has_penalty_col(db) else {}),
+                **({"assist_mask": r.get("assist_mask")} if _has_assist_col(db) else {}),
             })
     bonus_per_win = get_stage_bonus_points_for(champ_id)
 
@@ -2043,7 +2070,7 @@ def _time_event_recompute(db: "SupabaseClient", cid: str, ev: dict, car_ratings:
 
     rows = db.select_all("stage_results",
         f"event_id=eq.{ev_id}&select=stage_id,driver_name,driver_id,vehicle,time_ms,platform,"
-        f"src_championship_id,time_penalty_ms")
+        f"src_championship_id,time_penalty_ms" + (",assist_mask" if _has_assist_col(db) else ""))
     results = []
     for r in rows:
         no = no_by_sid.get(r.get("stage_id"))
@@ -2053,7 +2080,7 @@ def _time_event_recompute(db: "SupabaseClient", cid: str, ev: dict, car_ratings:
             "stage_no": no, "driver_name": r["driver_name"], "src": r.get("src_championship_id"),
             "vehicle": r.get("vehicle", ""), "time_ms": r.get("time_ms"),
             "time_penalty_ms": r.get("time_penalty_ms") or 0, "driver_id": r.get("driver_id", ""),
-            "platform": r.get("platform", ""),
+            "platform": r.get("platform", ""), "assist_mask": r.get("assist_mask") or 0,
             "is_max": is_dnf_ms(r.get("time_ms"), max_by_no.get(no))})
     unknown_cars: set = set()
 
@@ -2062,7 +2089,12 @@ def _time_event_recompute(db: "SupabaseClient", cid: str, ev: dict, car_ratings:
             unknown_cars.add(vehicle)
         return car_ratings.get(vehicle, 1.0)
 
-    runs = TM.compute_event_runs(cfg, results, cr_of, rule)
+    assist_on = (ev.get("round_number") or 0) >= ASSIST_PENALTY_FROM_ROUND
+    runs = TM.compute_event_runs(cfg, results, cr_of, rule, assist_penalty=assist_on)
+    n_ass = sum(r.get("assist_stages", 0) for r in runs if not r["invalid"])
+    if n_ass:
+        log(f"      🚫 Fahrhilfen (Automatik/TC): {n_ass} Stage(s) mit +10 % Strafe, "
+            f"{sum(1 for r in runs if not r['invalid'] and r.get('assist_stages'))} Fahrer")
     if unknown_cars:
         log(f"      ⚠ Auto ohne CR (zaehlt mit 1.0): {', '.join(sorted(str(v) for v in unknown_cars))}")
     event_rows = []

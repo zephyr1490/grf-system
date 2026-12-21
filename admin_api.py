@@ -1969,6 +1969,45 @@ def time_diag():
                         "with_penalty": len(pen), "max_penalty_ms": max(pen) if pen else 0})
     except Exception as e:
         return jsonify({"error": f"{e} (total_time.sql ausgefuehrt?)"}), 500
+
+
+@app.route("/time/assists", methods=["GET"])
+@auth
+def time_assists():
+    """?championship_id= → Stages, auf denen ein Fahrer Automatik (AT) oder TC benutzt hat (nur Admin).
+    ABS ist erlaubt und wird nicht gelistet. Liaisons und Ausfall-/Maximalzeit-Eintraege werden uebersprungen.
+    applies = die +10-%-Strafe gilt in dieser Runde (ab grf_sync.ASSIST_PENALTY_FROM_ROUND), sonst nur Warnung."""
+    import grf_sync as gs
+    import time_mode as tm
+    champ_id = request.args.get("championship_id", "")
+    if not valid_id(champ_id):
+        return jsonify({"error": "invalid championship_id"}), 400
+    try:
+        evs = {e["id"]: e for e in sb_get_all("events", f"championship_id=eq.{champ_id}&select=id,location,name,round_number")}
+        sts = {s["id"]: s for s in sb_get_all("stages", f"championship_id=eq.{champ_id}&select=id,event_id,stage_number,"
+                                                         f"route_name,name,distance_km,is_liaison")}
+        rows = sb_get_all("stage_results", f"championship_id=eq.{champ_id}&assist_mask=gt.0&"
+                                           f"select=stage_id,event_id,driver_name,time_ms,time_penalty_ms,assist_mask")
+        items = []
+        for r in rows:
+            mask = int(r.get("assist_mask") or 0)
+            st = sts.get(r.get("stage_id")) or {}
+            ev = evs.get(r.get("event_id")) or {}
+            if not (mask & tm.ASSIST_FORBIDDEN) or st.get("is_liaison") or not r.get("driver_name"):
+                continue
+            if gs.is_dnf_ms(r.get("time_ms"), gs.stage_max_ms(st.get("distance_km"))):
+                continue
+            rnd = ev.get("round_number") or 0
+            applies = rnd >= gs.ASSIST_PENALTY_FROM_ROUND
+            items.append({"driver": r["driver_name"], "round": rnd, "event": ev.get("location") or ev.get("name"),
+                          "stage_no": st.get("stage_number"), "route": st.get("route_name") or st.get("name"),
+                          "assists": [a for a in tm.assist_labels(mask) if a != "ABS"],
+                          "applies": applies,
+                          "penalty_ms": tm.assist_penalty_ms(r.get("time_ms"), r.get("time_penalty_ms"), mask) if applies else 0})
+        items.sort(key=lambda i: (i["driver"].lower(), i["round"], i["stage_no"] or 0))
+        return jsonify({"items": items, "penalty_from_round": gs.ASSIST_PENALTY_FROM_ROUND})
+    except Exception as e:
+        return jsonify({"error": f"{e} (assists.sql ausgefuehrt?)"}), 500
 # <<< TOTAL-TIME END
 
 

@@ -10,10 +10,53 @@ Regeln (Owner, Stand 16.12.2026):
   * Ausfall-Eintrag (Zeit = Maximalzeit) oder fehlender Eintrag (SS und L): Maximalzeit, ohne CR.
   * Neues Auto +10 min (erstes frei, Rueckkehr zu einem schon genutzten Auto frei).
   * Doppelstarter (Event in beiden Clubs/Klassen gefahren): Regel worst/best/both, Standard worst.
+  * Fahrhilfen (ab einer Runde, die grf_sync festlegt): Automatikgetriebe oder TC auf einer SS = +10 % der
+    Fahrzeit (Zeit − Spielstrafe) auf diese Stage, einmal pro Stage, NICHT durch das CR geteilt. ABS ist erlaubt.
+    Keine Strafe auf Liaisons und auf Ausfall-/Maximalzeit-Eintraegen.
 """
 from __future__ import annotations
 
 CAR_CHANGE_MS = 10 * 60 * 1000
+
+# RaceNet-Codes im Feld "assists" (Bitmaske, gemessen 21.12.2026): 1 = Automatik, 2 = TC, 4 = ABS
+ASSIST_AT, ASSIST_TC, ASSIST_ABS = 1, 2, 4
+ASSIST_FORBIDDEN = ASSIST_AT | ASSIST_TC
+ASSIST_PENALTY_PCT = 0.10
+ASSIST_NAMES = {ASSIST_AT: "AT", ASSIST_TC: "TC", ASSIST_ABS: "ABS"}
+
+
+def assists_to_mask(assists) -> int:
+    """RaceNet "assists" (Liste von Codes, z.B. [1,4]) → Bitmaske. Leer/ungueltig → 0."""
+    mask = 0
+    if isinstance(assists, (list, tuple)):
+        for a in assists:
+            if isinstance(a, int) and not isinstance(a, bool) and 0 < a <= 0x4000:
+                mask |= a
+    return mask
+
+
+def assist_labels(mask) -> list:
+    """Bitmaske → Namen der gesetzten Hilfen ('AT', 'TC', 'ABS'; unbekannte Bits als '?<code>')."""
+    m = int(mask or 0)
+    out = [n for bit, n in ASSIST_NAMES.items() if m & bit]
+    rest = m & ~(ASSIST_AT | ASSIST_TC | ASSIST_ABS)
+    b = 1
+    while rest:
+        if rest & 1 and b not in ASSIST_NAMES:
+            out.append(f"?{b}")
+        rest >>= 1
+        b <<= 1
+    return out
+
+
+def assist_penalty_ms(time_ms, penalty_ms, assist_mask) -> int:
+    """Strafe fuer verbotene Hilfen auf EINER SS: 10 % der Fahrzeit (Zeit − Spielstrafe), einmal, ohne CR.
+    0, wenn keine verbotene Hilfe (Automatik/TC) gesetzt ist."""
+    if time_ms is None or not (int(assist_mask or 0) & ASSIST_FORBIDDEN):
+        return 0
+    t = int(time_ms)
+    pen = max(0, min(int(penalty_ms or 0), t))
+    return int(round((t - pen) * ASSIST_PENALTY_PCT))
 
 
 def penalty_to_ms(value) -> int:
@@ -53,7 +96,7 @@ def scored_stage_ms(time_ms, penalty_ms, cr, is_liaison, limit_ms, max_ms, is_ma
     return int(round((int(time_ms) - pen) / cr)) + pen, True
 
 
-def compute_event_runs(stages: list, results: list, cr_of, rule: str = "worst") -> list:
+def compute_event_runs(stages: list, results: list, cr_of, rule: str = "worst", assist_penalty: bool = False) -> list:
     """Ergebnis eines Events in der Gesamtzeit-Wertung.
 
     stages:  [{no, max_ms, is_liaison, limit_ms}, ...] in Stage-Reihenfolge
@@ -61,6 +104,7 @@ def compute_event_runs(stages: list, results: list, cr_of, rule: str = "worst") 
              is_max = True, wenn der Eintrag RaceNets Ausfall-/Maximalzeit ist (Zeit = Maximalzeit der Strecke)
     cr_of:   Funktion vehicle -> CR (Standard 1.0)
     rule:    worst | best | both (Doppelstarter)
+    assist_penalty: True → Automatik/TC auf einer SS kostet +10 % (results[].assist_mask), s. assist_penalty_ms
 
     Stages, auf denen NIEMAND einen Eintrag hat (noch nicht gefahren), zaehlen nicht; fehlt einem Fahrer der
     Eintrag auf einer Stage, auf der andere gefahren sind, zaehlt dort die Maximalzeit.
@@ -82,6 +126,7 @@ def compute_event_runs(stages: list, results: list, cr_of, rule: str = "worst") 
         vehicle = driver_id = platform = ""
         unknown_max = 0
         finished = False
+        assist_ms = assist_n = 0
         for st in active:
             r = by_stage[st["no"]].get(k)
             if r is not None:
@@ -97,6 +142,12 @@ def compute_event_runs(stages: list, results: list, cr_of, rule: str = "worst") 
                 unknown_max += 1
             else:
                 total += scored
+            if real and assist_penalty and r is not None and not st.get("is_liaison"):
+                ap = assist_penalty_ms(r.get("time_ms"), r.get("time_penalty_ms"), r.get("assist_mask"))
+                if ap:
+                    total += ap
+                    assist_ms += ap
+                    assist_n += 1
             if real:
                 done += 1
                 v = r.get("vehicle")
@@ -106,7 +157,8 @@ def compute_event_runs(stages: list, results: list, cr_of, rule: str = "worst") 
                     finished = True
         runs.append({"key": k, "name": k[0], "src": k[1], "driver_id": driver_id, "platform": platform,
                      "vehicle": vehicle, "scored_ms": total, "cars": cars, "done": done,
-                     "is_dnf": not finished, "unknown_max": unknown_max, "invalid": False})
+                     "is_dnf": not finished, "unknown_max": unknown_max, "invalid": False,
+                     "assist_ms": assist_ms, "assist_stages": assist_n})
 
     # Doppelstarter: pro Fahrer zaehlt nur ein Lauf (worst = der mit der laengeren gewerteten Zeit)
     if rule in ("worst", "best"):

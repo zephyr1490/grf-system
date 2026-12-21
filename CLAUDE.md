@@ -1,15 +1,24 @@
 # GRF ELO-System
 
-## Stand 2026-12-16 — hier zuerst lesen
+## Stand 2026-12-21 — hier zuerst lesen
 
-Website **v1.9** (Changelog "Privateers & total time", 16.12.2026, Badge von Hand). **Ausgeliefert, vom Owner noch
-nicht deployt/gepusht:** Teamed-Multiclass, Privateers, Flags, Gesamtzeit-Wertung (ZIP `dakar_total_time.zip`;
-Reihenfolge SQL → Railway → Vercel, s. Abschnitt "Stand 12/2026" ganz unten). Die Angaben zur Teamed-Anmeldephase
-weiter unten (Stand 28.11.) sind historisch.
+Website **v1.9** (Changelog "Privateers & total time", 16.12.2026, Badge von Hand). **Ausgeliefert und vom Owner
+deployt/gepusht (16.12.):** Teamed-Multiclass, Privateers, Flags, Gesamtzeit-Wertung (Reihenfolge SQL → Railway →
+Vercel, s. Abschnitt "Stand 12/2026" ganz unten); später kamen v1.9-Text, Club 41112 und diese CLAUDE.md als
+Einzeldateien. **Noch nie gegen die echte DB/RaceNet gelaufen** — nach den ersten echten Zeiten `GET /time/diag`
+(Admin, Diagnose Strafzeit) und das Sync-Log prüfen. Die Angaben zur Teamed-Anmeldephase weiter unten (Stand 28.11.)
+sind historisch.
 
 **Teamed-Partnerclub:** Club **41112** (angelegt 16.12.2026, Dummy-Account ist Admin). Steht in `HIDDEN_CLUB_IDS` und in
-den Club-Dropdowns des Championship Setup (`cs-nm-club`, `cs-rn-club`), wie 23834 beim Themed-Partner. Noch offen:
-Championship im Club anlegen und im Admin als Multiclass-Partner der Teamed-Championship eintragen.
+den Club-Dropdowns des Championship Setup (`cs-nm-club`, `cs-rn-club`), wie 23834 beim Themed-Partner. Noch offen
+(Owner): Championship im Club anlegen (gleiche Events/Runden wie Teamed), im Admin als Multiclass-Partner der
+Teamed-Championship eintragen, Doppelstarter-Regel wählen, im Sync-Log auf "🔀 Multiclass" achten.
+
+**Paris–Dakar 1984 (Themed, `scoring_mode = total_time`):** Start Di 5.1.2027 12:00 CET, **9 Wochen**: Leg 1 eine Woche,
+Legs 2–5 je zwei Wochen. Jedes Leg öffnet/schließt Di 12:00 CET (Leg 1 5.–12.1., Leg 2 bis 26.1., Leg 3 bis 9.2., Leg 4
+bis 23.2., Leg 5 bis 9.3.). Rulebook, Itinerary, Karte und Reddit-Text sind final (Details im Abschnitt "Paris–Dakar:
+Stand 21.12.2026" unten). **Gebaut am 21.12. (noch nicht deployed):** Assist-Strafe (Automatik/TC, +10 % der Stage-Fahrzeit ab Leg 2) und
+Admin-Liste der Verstöße. **Offen, Code (wartet auf OK des Owners):** Admin-Strafenwerkzeug für manuelle Strafen.
 
 ## Stand 2026-11-28 (historisch)
 
@@ -840,7 +849,7 @@ angegangen wird.
 **Reihenfolge beim Deploy:** SQL (`ineligible_drivers.sql`, `driver_flags.sql`, `total_time.sql`, alle idempotent, je in
 leerem SQL-Tab) → Railway (`grf_sync.py`, `admin_api.py`, `scoring_modes.py`, `time_mode.py` NEU, `team_signup.py`,
 `team_draw.py`) → Vercel (`index.html`). Der erste Sync danach rechnet fertige Teamed-Events einmalig neu.
-**Nichts davon wurde gegen echte DB/RaceNet/Browser getestet** (nur Mock-Tests, `py_compile`, `node --check`).
+**Nichts davon wurde gegen echte DB/RaceNet/Browser getestet** (nur Mock-Tests, `py_compile`, `node --check`); der Owner hat es am 16.12. deployt, ein Lauf mit echten Daten steht noch aus.
 
 ### Teamed Multiclass + Privateers
 - Teamed nutzt dieselbe Multiclass-Mechanik wie Themed (`multiclass_partners`, `double_starter_rule`). Der
@@ -892,9 +901,52 @@ leerem SQL-Tab) → Railway (`grf_sync.py`, `admin_api.py`, `scoring_modes.py`, 
   gesperrt (würden Punkte schreiben).
 - **Frontend:** `isTimeChamp`, `fmtHMS`, `timeStandingsHtml` (Themed, Club-Detail, Archiv); `scoringApplies` ist für
   Zeit-Championships `false`; Themed-Ergebnisse zeigen Zeit statt Punkte; Regeltext-Zweig für `timeBased`.
-- **Dakar-Dokumente (Projekt):** `claude/paris_dakar_briefing.md` ist maßgeblich (Regeln, Itinerary, Zeitlimits);
-  `claude/paris_dakar_concept.md` ist VERALTET. Rulebook und Itinerary liegen als Docs-Artefakte vor. Offen (Owner):
-  Wetter für Etappen 1–3 und 5, ggf. manueller CR-Feinschliff, Reddit-Post (Niger & Upper Volta = 99 (83)).
+- **Dakar-Dokumente (Projekt):** `claude/paris_dakar_briefing.md` ist maßgeblich (Regeln, Itinerary, Zeitlimits, Wetter);
+  `claude/paris_dakar_concept.md` ist VERALTET (nur noch als Historie, trägt einen Warnhinweis).
+
+### Paris–Dakar: Stand 21.12.2026
+- **Zeitplan:** 9 Wochen, Start Di 5.1.2027 12:00 CET; Leg 1 eine Woche, Legs 2–5 je zwei Wochen (Entscheidung Owner,
+  weil eine Woche zu kurz und die Folgen verpasster Legs zu groß sind). Fenster: L1 5.–12.1., L2 12.–26.1., L3 26.1.–9.2.,
+  L4 9.–23.2., L5 23.2.–9.3. (Di 12:00 CET). Beitritt jederzeit, verpasste Legs = Maximalzeiten.
+- **Einstieg für Spieler:** keine Anmeldung. Discord-Beitritt (das volle Rulebook ist nur dort sichtbar) und dauerhafte
+  Mitgliedschaft, RaceNet-Freundschaft mit ZephyR1490, RaceNet-Club der Klasse: Group B RWD = 23799, H2 FWD = 23834.
+  Discord-Name = RaceNet-Name (so wird verknüpft, das erste Auto automatisch erkannt). Ergebnisse: Website, Tab Themed.
+- **Regeln seit 16.12.:** keine Reifenregel mehr (die Anzahl Sätze gibt das Spiel vor); Fair Play: mindestens ein Reifen
+  auf der Strecke, schweres Cutting kann vom Veranstalter bestraft werden, keine bekannten Exploits, Damage Hardcore,
+  Absturz/Disconnect = Pech (keine Wiederholung). **Assists:** ABS erlaubt (Rücksicht auf Controller), TC und Automatik
+  verboten. Der Owner will die Verbote durchsetzen: Mediterraneo (Leg 1) nur Verwarnung, ab Leg 2 gilt die Strafe für alle
+  automatisch. Die Strafe ist noch NICHT definiert und im Rulebook steht nur "not allowed".
+- **Assist-Erkennung (gebaut 21.12.2026, nicht deployed, nie gegen die echte DB gelaufen):** RaceNet-Feld `assists` = Liste
+  von Codes, gemessen in den Clubs 20, 12 und 118: **1 = Automatik, 2 = Traktionskontrolle, 4 = ABS** (Zweierpotenzen, mehrere
+  gleichzeitig möglich, z. B. `[1,2,4]`). Die Hilfen gehören zum gespeicherten besten Lauf der Stage. Auch Ausfall-Einträge
+  (Zeit = Maximalzeit) und Einträge mit `leaderboardId: null` (echte Zeit, aber ohne Leaderboard-ID) kommen vor.
+  - `assists.sql`: Spalte `stage_results.assist_mask` (smallint, Bitmaske). Zuerst ausführen.
+  - `grf_sync.py`: schreibt `assist_mask` (nur wenn die Spalte existiert, `_has_assist_col`), auch beim Multiclass-Merge;
+    `ASSIST_PENALTY_FROM_ROUND = 2`: in Runde 1 nur Warnung, ab Runde 2 Strafe.
+  - `time_mode.py`: `assist_penalty_ms` = 10 % der Fahrzeit (Zeit − Spielstrafe) pro SS mit Automatik oder TC, einmal pro Stage,
+    nicht durch das CR geteilt. ABS kostet nichts. Keine Strafe auf Liaisons und auf Maximalzeit-Einträgen. Der Lauf
+    bekommt `assist_ms`/`assist_stages` (nur im Log, nicht in der DB).
+  - `admin_api.py`: `GET /time/assists?championship_id=` (nur Admin), Liste der Stages mit Automatik/TC.
+  - `index.html`: Button "ASSIST-VERSTÖSSE" im Gesamtzeit-Panel der Championship (Admin), Tabelle je Fahrer; "Warnung" in
+    Runde 1, "+N s" ab Runde 2. Nach dem Deploy "GESAMTZEIT NEU BERECHNEN" drücken, damit alte Stages die Maske bekommen
+    (der Sync schreibt sie erst bei der nächsten Aktualisierung der Stage).
+- **Strafenwerkzeug (Idee, nicht gebaut, wartet auf OK):** Tabelle (z. B. `time_penalties`: championship_id, event_id,
+  optional stage_id, driver_name, Sekunden oder Maximalzeit, Grund, created_at; explizite Grants + RLS), Admin-Formular
+  mit Fahrer-Autocomplete, Strafe geht ohne CR-Teilung in die Event-Zeit, öffentliche Anzeige ("+30 s Cutting, Stage 3"),
+  Liste mit Löschen/Bearbeiten. Cutting bleibt manuell (Meldungen im Discord, Beleg per Replay/Video). Vorschlag für die
+  Skala im Rulebook (nicht bestätigt): leicht +10 s, deutlich +30 s, grob +60 s, Wiederholung/Absicht = Maximalzeit der Stage.
+- **Wetter:** pro Stage festgelegt (alle fünf Legs, im Itinerary), Schnee/Regen in Leg 1 und 2 vor Gravia/Parnassós, dann
+  trocken; Leg 3 trocken; Leg 4 Sturm und Regen; Leg 5 wechselhaft. Technisch ohne Bedeutung im Code. Historisch teils nicht
+  plausibel (Niger/Westafrika im Januar–März Trockenzeit), bewusst als Dramaturgie belassen.
+- **Einrichtung (Owner, vor dem 5.1.):** Championship im Club 23799 mit Partner 23834 und Modus "Total time" anlegen;
+  RaceNet-Events pro Leg mit den Terminen und dem Wetter pro Stage; im Admin STRECKEN LADEN, Liaison-Limits prüfen
+  (`DAKAR_L_DEFAULTS` in `index.html` stimmt am 21.12. mit der finalen Tabelle überein), CR-Set zuweisen, neu berechnen;
+  mit dem Dummy-Account Probezeiten fahren und `GET /time/diag` prüfen. El Mosquito: Limit 8:06 liegt über der Maximalzeit
+  (8:00), das ist gewollt (Rulebook erklärt es).
+- **Dokumente (alle final, vom Owner überarbeitet):** Rulebook (ODT, mit Abschnitt "Read this first"), Itinerary (ODT,
+  Wettertabellen je Leg, Sektortabelle mit Reference rechts, "Finish" statt "Zieleinfahrt"), Karte (Titel "Paris – Dakar
+  1984"), Reddit-Text (neun Wochen, Legs 2–5 je zwei Wochen). Die Docs-Artefakte im Claude-Konto sind älter als die ODTs.
+  Teaser: Nachtbild (kalte Variante) möglich, Owner entscheidet.
 
 ### Versionierung
 - v1.9 ("Privateers & total time", 16.12.2026): Changelog-Eintrag öffentlich allgemein formuliert (kein Dakar-Bezug),

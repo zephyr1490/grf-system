@@ -2567,8 +2567,10 @@ textarea.inp-std { resize:vertical; }
                     <button type="button" class="btn-gray" onclick="csTimeSave()">LIAISONS SPEICHERN</button>
                     <button type="button" class="btn-gray" onclick="csTimeRecompute()">GESAMTZEIT NEU BERECHNEN</button>
                     <button type="button" class="btn-gray" onclick="csTimeDiag()">DIAGNOSE STRAFZEIT</button>
+                    <button type="button" class="btn-gray" onclick="csTimeAssists()" title="Stages mit Automatik oder TC (ABS ist erlaubt) – nur im Admin sichtbar">ASSIST-VERSTÖSSE</button>
                   </div>
                   <div id="cs-e-time-list" style="font-size:12px;"></div>
+                  <div id="cs-e-time-assists" style="font-size:12px;"></div>
                   <div id="cs-e-time-status" style="font-size:10px;color:#888;margin-top:6px;"></div>
                 </div>
               </div>
@@ -10301,7 +10303,7 @@ async function csScoringLoad(c) {
     } catch (e) { setText('cs-e-scoring-status', `⚠ Club-Standard nicht ladbar: ${e.message}`); }
   }
   csScoringHint();
-  { const l = $('cs-e-time-list'); if (l) l.innerHTML = ''; setText('cs-e-time-status', ''); }
+  { const l = $('cs-e-time-list'); if (l) l.innerHTML = ''; const a = $('cs-e-time-assists'); if (a) a.innerHTML = ''; setText('cs-e-time-status', ''); }
   csTimePanelSync();
 }
 
@@ -10367,6 +10369,26 @@ async function csTimeDiag() {
     const r = await adminFetch(`/time/diag?championship_id=${encodeURIComponent(_csCurrentChampId)}`, null, 'GET');
     setText('cs-e-time-status', `Stage-Zeilen: ${r.rows} · mit Strafzeit-Wert: ${r.with_value} · davon Strafe > 0: ${r.with_penalty} (max ${Math.round(r.max_penalty_ms / 1000)} s)` +
       (r.rows && !r.with_value ? ' — ⚠ keine Strafzeiten gespeichert (Sync nach total_time.sql noch nicht gelaufen?)' : ''));
+  } catch (e) { setText('cs-e-time-status', `❌ ${e.message}`); }
+}
+
+// Automatik (AT) / TC je Stage: Leg 1 nur Warnung, ab Leg 2 +10 % der Stage-Zeit (siehe /time/assists). ABS ist erlaubt.
+async function csTimeAssists() {
+  const box = $('cs-e-time-assists'); if (!box) return;
+  setText('cs-e-time-status', '⏳ Lade…');
+  try {
+    const r = await adminFetch(`/time/assists?championship_id=${encodeURIComponent(_csCurrentChampId)}`, null, 'GET');
+    const by = {};
+    r.items.forEach(i => (by[i.driver] = by[i.driver] || []).push(i));
+    const names = Object.keys(by).sort((a, b) => by[b].length - by[a].length || a.localeCompare(b));
+    if (!names.length) { box.innerHTML = ''; setText('cs-e-time-status', '✓ Keine Stage mit Automatik oder TC gefunden.'); return; }
+    const rows = names.map(n => {
+      const det = by[n].map(i => `<span style="white-space:nowrap;">Leg ${i.round} · ${escapeHtml(i.route || ('Stage ' + i.stage_no))} · ${i.assists.join('+')}` +
+        (i.applies ? ` <b style="color:#e0a030;">+${Math.round(i.penalty_ms / 1000)} s</b>` : ' <i style="color:#888;">Warnung</i>') + '</span>').join(' &nbsp;|&nbsp; ');
+      return `<tr><td>${escapeHtml(n)}</td><td style="text-align:center;">${by[n].length}</td><td style="color:#bbb;">${det}</td></tr>`;
+    }).join('');
+    box.innerHTML = `<table class="standings-table" style="margin-top:6px;"><thead><tr><th>FAHRER</th><th>#</th><th>STAGES</th></tr></thead><tbody>${rows}</tbody></table>`;
+    setText('cs-e-time-status', `${r.items.length} Stage(s) bei ${names.length} Fahrer(n). Strafe gilt ab Leg ${r.penalty_from_round}, davor nur Warnung.`);
   } catch (e) { setText('cs-e-time-status', `❌ ${e.message}`); }
 }
 
