@@ -13,6 +13,9 @@ Regeln (Owner, Stand 16.12.2026):
   * Fahrhilfen (ab einer Runde, die grf_sync festlegt): Automatikgetriebe oder TC auf einer SS = +10 % der
     Fahrzeit (Zeit − Spielstrafe) auf diese Stage, einmal pro Stage, NICHT durch das CR geteilt. ABS ist erlaubt.
     Keine Strafe auf Liaisons und auf Ausfall-/Maximalzeit-Eintraegen.
+  * Manuelle Strafen (Admin, Tabelle time_penalties): Sekunden werden ohne CR-Teilung zur Event-Zeit addiert (auf
+    ein Event oder eine Stage bezogen); "Maximalzeit" setzt die Zeit EINER Stage auf deren Maximalzeit (nie besser als
+    der gewertete Lauf, Finisher-Status und Autos bleiben unveraendert). Gelten fuer alle Laeufe des Fahrers im Event.
 """
 from __future__ import annotations
 
@@ -96,7 +99,8 @@ def scored_stage_ms(time_ms, penalty_ms, cr, is_liaison, limit_ms, max_ms, is_ma
     return int(round((int(time_ms) - pen) / cr)) + pen, True
 
 
-def compute_event_runs(stages: list, results: list, cr_of, rule: str = "worst", assist_penalty: bool = False) -> list:
+def compute_event_runs(stages: list, results: list, cr_of, rule: str = "worst", assist_penalty: bool = False,
+                       penalties: list | None = None) -> list:
     """Ergebnis eines Events in der Gesamtzeit-Wertung.
 
     stages:  [{no, max_ms, is_liaison, limit_ms}, ...] in Stage-Reihenfolge
@@ -105,6 +109,7 @@ def compute_event_runs(stages: list, results: list, cr_of, rule: str = "worst", 
     cr_of:   Funktion vehicle -> CR (Standard 1.0)
     rule:    worst | best | both (Doppelstarter)
     assist_penalty: True → Automatik/TC auf einer SS kostet +10 % (results[].assist_mask), s. assist_penalty_ms
+    penalties: manuelle Strafen [{driver_name, stage_no | None, seconds, is_max}, ...] (Admin), s. Modul-Doku
 
     Stages, auf denen NIEMAND einen Eintrag hat (noch nicht gefahren), zaehlen nicht; fehlt einem Fahrer der
     Eintrag auf einer Stage, auf der andere gefahren sind, zaehlt dort die Maximalzeit.
@@ -119,8 +124,14 @@ def compute_event_runs(stages: list, results: list, cr_of, rule: str = "worst", 
     active = [st for st in stages if by_stage.get(st["no"])]
     last_no = active[-1]["no"] if active else None
 
+    pens_by_driver: dict = {}
+    for p in (penalties or []):
+        pens_by_driver.setdefault(p.get("driver_name"), []).append(p)
+
     runs = []
     for k in keys:
+        pens = pens_by_driver.get(k[0], [])
+        manual_ms = 0
         total = done = 0
         cars: list = []
         vehicle = driver_id = platform = ""
@@ -142,12 +153,28 @@ def compute_event_runs(stages: list, results: list, cr_of, rule: str = "worst", 
                 unknown_max += 1
             else:
                 total += scored
+            stage_total = scored or 0
             if real and assist_penalty and r is not None and not st.get("is_liaison"):
                 ap = assist_penalty_ms(r.get("time_ms"), r.get("time_penalty_ms"), r.get("assist_mask"))
                 if ap:
                     total += ap
+                    stage_total += ap
                     assist_ms += ap
                     assist_n += 1
+            for p in pens:
+                if p.get("stage_no") != st["no"]:
+                    continue
+                if p.get("is_max"):
+                    if st.get("max_ms") is not None:
+                        extra = max(0, int(st["max_ms"]) - stage_total)   # nie besser machen als der gewertete Lauf
+                        total += extra
+                        stage_total += extra
+                        manual_ms += extra
+                else:
+                    extra = int(p.get("seconds") or 0) * 1000
+                    total += extra
+                    stage_total += extra
+                    manual_ms += extra
             if real:
                 done += 1
                 v = r.get("vehicle")
@@ -155,10 +182,16 @@ def compute_event_runs(stages: list, results: list, cr_of, rule: str = "worst", 
                     cars.append(v)
                 if st["no"] == last_no:
                     finished = True
+        for p in pens:                                   # Event-Strafen (ohne Stage): Sekunden, nur wenn der Fahrer gefahren ist
+            if p.get("stage_no") is None and not p.get("is_max") and done:
+                extra = int(p.get("seconds") or 0) * 1000
+                total += extra
+                manual_ms += extra
         runs.append({"key": k, "name": k[0], "src": k[1], "driver_id": driver_id, "platform": platform,
                      "vehicle": vehicle, "scored_ms": total, "cars": cars, "done": done,
                      "is_dnf": not finished, "unknown_max": unknown_max, "invalid": False,
-                     "assist_ms": assist_ms, "assist_stages": assist_n})
+                     "assist_ms": assist_ms, "assist_stages": assist_n,
+                     "manual_ms": manual_ms, "penalty_ms": manual_ms + assist_ms})
 
     # Doppelstarter: pro Fahrer zaehlt nur ein Lauf (worst = der mit der laengeren gewerteten Zeit)
     if rule in ("worst", "best"):

@@ -352,6 +352,40 @@ def _has_assist_col(db) -> bool:
     return _HAS_ASSIST_COL["v"]
 
 
+_HAS_EV_PEN_COL: dict = {}
+
+
+def _has_ev_penalty_col(db) -> bool:
+    """True, wenn event_results.penalty_ms existiert (time_penalties.sql ausgefuehrt): Anzeige-Summe der Strafen."""
+    if "v" not in _HAS_EV_PEN_COL:
+        try:
+            db.select("event_results", "select=penalty_ms&limit=1")
+            _HAS_EV_PEN_COL["v"] = True
+        except Exception:
+            _HAS_EV_PEN_COL["v"] = False
+    return _HAS_EV_PEN_COL["v"]
+
+
+def _load_manual_penalties(db, ev_id, no_by_sid: dict) -> list:
+    """Manuelle Strafen (Admin) eines Events fuer time_mode.compute_event_runs. Fehlt die Tabelle (SQL noch nicht
+    ausgefuehrt), gibt es einfach keine Strafen — die Gesamtzeit-Berechnung bricht deshalb nie ab."""
+    try:
+        rows = db.select_all("time_penalties", f"event_id=eq.{ev_id}&select=driver_name,stage_id,seconds,is_max")
+    except Exception:
+        return []
+    out = []
+    for r in rows:
+        if not r.get("driver_name"):
+            continue
+        sid = r.get("stage_id")
+        no = no_by_sid.get(sid) if sid else None
+        if sid and no is None:
+            continue                       # Stage gehoert nicht (mehr) zu diesem Event
+        out.append({"driver_name": r["driver_name"], "stage_no": no, "seconds": r.get("seconds") or 0,
+                    "is_max": bool(r.get("is_max"))})
+    return out
+
+
 # Strafe fuer Automatik/TC (time_mode.assist_penalty_ms): gilt ab dieser Runde (Paris-Dakar: Leg 1 nur Warnung,
 # ab Leg 2 automatisch fuer alle). Nur Gesamtzeit-Championships.
 ASSIST_PENALTY_FROM_ROUND = 2
@@ -2090,7 +2124,10 @@ def _time_event_recompute(db: "SupabaseClient", cid: str, ev: dict, car_ratings:
         return car_ratings.get(vehicle, 1.0)
 
     assist_on = (ev.get("round_number") or 0) >= ASSIST_PENALTY_FROM_ROUND
-    runs = TM.compute_event_runs(cfg, results, cr_of, rule, assist_penalty=assist_on)
+    manual = _load_manual_penalties(db, ev_id, no_by_sid)
+    runs = TM.compute_event_runs(cfg, results, cr_of, rule, assist_penalty=assist_on, penalties=manual)
+    if manual:
+        log(f"      ⚖ Manuelle Strafen: {len(manual)} Eintrag/Eintraege in diesem Event")
     n_ass = sum(r.get("assist_stages", 0) for r in runs if not r["invalid"])
     if n_ass:
         log(f"      🚫 Fahrhilfen (Automatik/TC): {n_ass} Stage(s) mit +10 % Strafe, "
@@ -2106,7 +2143,8 @@ def _time_event_recompute(db: "SupabaseClient", cid: str, ev: dict, car_ratings:
             "stages_completed": r["done"], "is_dnf": bool(r["is_dnf"] and not r["invalid"]),
             "base_points": 0, "cr_multiplier": car_ratings.get(r["vehicle"], 1.0), "cr_points": 0,
             "bonus_points": 0, "total_points": 0, "src_championship_id": r["src"],
-            "is_invalid": r["invalid"], "cars": r["cars"], "hyp_position": None, "hyp_points": None})
+            "is_invalid": r["invalid"], "cars": r["cars"], "hyp_position": None, "hyp_points": None,
+            **({"penalty_ms": r.get("penalty_ms") or 0} if _has_ev_penalty_col(db) else {})})
     log(f"      ⏱  Gesamtzeit Rd.{ev.get('round_number')}: {len(runs)} Wertung(en), "
         f"{sum(1 for r in runs if r['invalid'])} ungueltig (Regel '{rule}')")
     if test or not event_rows:

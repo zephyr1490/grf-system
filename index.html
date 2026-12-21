@@ -2568,9 +2568,11 @@ textarea.inp-std { resize:vertical; }
                     <button type="button" class="btn-gray" onclick="csTimeRecompute()">GESAMTZEIT NEU BERECHNEN</button>
                     <button type="button" class="btn-gray" onclick="csTimeDiag()">DIAGNOSE STRAFZEIT</button>
                     <button type="button" class="btn-gray" onclick="csTimeAssists()" title="Stages mit Automatik oder TC (ABS ist erlaubt) – nur im Admin sichtbar">ASSIST-VERSTÖSSE</button>
+                    <button type="button" class="btn-gray" onclick="csTimePen()" title="Manuelle Strafen (z. B. Cutting) eintragen und verwalten – der Grund wird öffentlich angezeigt">STRAFEN</button>
                   </div>
                   <div id="cs-e-time-list" style="font-size:12px;"></div>
                   <div id="cs-e-time-assists" style="font-size:12px;"></div>
+                  <div id="cs-e-time-pen" style="font-size:12px;"></div>
                   <div id="cs-e-time-status" style="font-size:10px;color:#888;margin-top:6px;"></div>
                 </div>
               </div>
@@ -3104,6 +3106,7 @@ const CHANGELOG = [
       'Privateers: not in a team? You can join any Teamed event. Privateers have their own ranking, so they never take places from the teams.',
       'New: yellow cards. Skip too many events as a team member and you get a flag; with two flags your next sign-up needs approval. Finishing every event of a season clears them.',
       'New scoring option: a championship can now be decided on total time instead of points. All times are adjusted by the Car Rating, penalties and maximum times are included.',
+      'Total-time championships: time penalties from the organisers now show up in the results, with the reason on hover. Driving aids such as automatic gearbox or traction control can be penalised automatically.',
       'New Archive tab for past championships, and standings can now be viewed up to any round.',
     ],
   },
@@ -5634,13 +5637,27 @@ async function selectThemedEvent(eventId, el) {
   await _fetchAndRenderResults(eventId);
 }
 
+/** Tooltip-Text der Strafen eines Fahrers (manuelle Strafen mit Grund + Automatik/TC-Anteil). */
+function penaltyTipFn(penRows, stages) {
+  const stNo = {}; (stages || []).forEach(st => { stNo[st.id] = st.stage_number; });
+  return r => {
+    const mine = (penRows || []).filter(p => p.driver_name === r.driver_name);
+    const parts = mine.map(p => `${p.is_max ? 'Max time' : '+' + p.seconds + ' s'} ${p.reason || ''}${p.stage_id && stNo[p.stage_id] != null ? ' (SS' + stNo[p.stage_id] + ')' : ''}`.trim());
+    if (!mine.some(p => p.is_max)) {
+      const assist = (r.penalty_ms || 0) - mine.reduce((a, p) => a + (p.seconds || 0) * 1000, 0);
+      if (assist > 500) parts.push(`+${Math.round(assist / 1000)} s driving aids (automatic / TC)`);
+    }
+    return parts.join(' · ') || 'Penalty';
+  };
+}
+
 /** Lädt event_results für ein Event, rendert Tabelle + Event-Info-Panel. */
 async function _fetchAndRenderResults(eventId) {
   if (!eventId) return;
 
   setText('themed-results-hdr', 'RESULTS — LOADING…');
   { const th = document.querySelector('#themed-results-tbody')?.closest('table')?.querySelector('thead tr');
-    if (th) th.innerHTML = _themedTimeMode ? '<th>#</th><th>DRIVER</th><th>VEHICLE</th><th>TIME</th><th></th><th>CR</th><th>TOTAL TIME</th>'
+    if (th) th.innerHTML = _themedTimeMode ? '<th>#</th><th>DRIVER</th><th>VEHICLE</th><th>TIME</th><th>PENALTY</th><th>CR</th><th>TOTAL TIME</th>'
                                            : '<th>#</th><th>DRIVER</th><th>VEHICLE</th><th>TIME</th><th>BASE</th><th>×CR</th><th>TOTAL</th>'; }
   setHTML('themed-results-tbody', emptyRow(7, 'LOADING…'));
   setHTML('themed-results-slim-tbody', emptyRow(4, 'LOADING…'));
@@ -5672,11 +5689,14 @@ async function _fetchAndRenderResults(eventId) {
 
   try {
     // Results + Stage-Results parallel laden
-    const [results, stages, stageResults] = await Promise.all([
+    const [results, stages, stageResults, penRows] = await Promise.all([
       sb('event_results',  `select=*&event_id=eq.${eventId}&order=is_dnf.asc,position.asc`),
       sb('stages',         `select=id,name,stage_number,distance_km&event_id=eq.${eventId}&order=stage_number.asc`),
       sb('stage_results',  `select=driver_name,stage_id,time_str,stage_position,is_dnf,src_championship_id&event_id=eq.${eventId}`),
+      // Manuelle Strafen (nur Gesamtzeit); fehlt die Tabelle noch, bleibt die Liste leer
+      _themedTimeMode ? sb('time_penalties', `select=driver_name,stage_id,seconds,is_max,reason&event_id=eq.${eventId}`).catch(() => []) : Promise.resolve([]),
     ]);
+    const penTip = penaltyTipFn(penRows, stages);
 
     // Multiclass: nicht zählende Doppelstarter-Läufe (is_invalid) direkt unter dem zählenden Lauf desselben Fahrers einsortieren
     (function arrange() {
@@ -5750,7 +5770,9 @@ async function _fetchAndRenderResults(eventId) {
           <td data-label="DRIVER">${escapeHtml(r.driver_name) || '—'}</td>
           <td style="font-size:12px;color:#aaa;" data-label="VEHICLE">${escapeHtml(r.vehicle) || '—'}</td>
           <td data-label="TIME">${fmtStageTime(r.time) || '—'}</td>
-          <td data-label="BASE">${inval || _themedTimeMode ? '—' : (r.base_points ?? '—')}</td>
+          ${_themedTimeMode
+            ? `<td data-label="PENALTY"${r.penalty_ms && !inval ? ` title="${escapeHtml(penTip(r))}" style="color:#e0a030;"` : ''}>${r.penalty_ms && !inval ? '+' + fmtMinSec(r.penalty_ms) : '—'}</td>`
+            : `<td data-label="BASE">${inval ? '—' : (r.base_points ?? '—')}</td>`}
           <td class="ev" data-label="×CR">${inval ? '—' : crStr}</td>
           <td class="ev" style="color:var(--green);" data-label="TOTAL">${_themedTimeMode ? (r.total_time_ms != null ? fmtHMS(r.total_time_ms) : '—') : inval ? `(${r.hyp_points != null ? fmtPts(r.hyp_points) : '—'})` : fmtPts(r.total_points)}</td>
         </tr>${stageRow}`;
@@ -5784,7 +5806,9 @@ async function _fetchAndRenderResults(eventId) {
             <td colspan="4">
               <div class="slim-detail-inner">
                 <div class="slim-badge"><div class="slim-badge-lbl">TIME</div><div class="slim-badge-val">${fmtStageTime(r.time) || '—'}</div></div>
-                <div class="slim-badge"><div class="slim-badge-lbl">BASE</div><div class="slim-badge-val">${_themedTimeMode ? '—' : (r.base_points ?? '—')}</div></div>
+                ${_themedTimeMode
+                  ? `<div class="slim-badge"><div class="slim-badge-lbl">PENALTY</div><div class="slim-badge-val"${r.penalty_ms && !inval ? ' style="color:#e0a030;"' : ''}>${r.penalty_ms && !inval ? '+' + fmtMinSec(r.penalty_ms) : '—'}</div></div>`
+                  : `<div class="slim-badge"><div class="slim-badge-lbl">BASE</div><div class="slim-badge-val">${r.base_points ?? '—'}</div></div>`}
                 <div class="slim-badge"><div class="slim-badge-lbl">×CR</div><div class="slim-badge-val">${crStr}</div></div>
               </div>
               ${stages.length ? `<div class="slim-detail-label">STAGE TIMES</div><div class="slim-detail-inner">${stageBadges}</div>` : ''}
@@ -10303,7 +10327,7 @@ async function csScoringLoad(c) {
     } catch (e) { setText('cs-e-scoring-status', `⚠ Club-Standard nicht ladbar: ${e.message}`); }
   }
   csScoringHint();
-  { const l = $('cs-e-time-list'); if (l) l.innerHTML = ''; const a = $('cs-e-time-assists'); if (a) a.innerHTML = ''; setText('cs-e-time-status', ''); }
+  { const l = $('cs-e-time-list'); if (l) l.innerHTML = ''; const a = $('cs-e-time-assists'); if (a) a.innerHTML = ''; const pn = $('cs-e-time-pen'); if (pn) pn.innerHTML = ''; setText('cs-e-time-status', ''); }
   csTimePanelSync();
 }
 
@@ -10390,6 +10414,69 @@ async function csTimeAssists() {
     box.innerHTML = `<table class="standings-table" style="margin-top:6px;"><thead><tr><th>FAHRER</th><th>#</th><th>STAGES</th></tr></thead><tbody>${rows}</tbody></table>`;
     setText('cs-e-time-status', `${r.items.length} Stage(s) bei ${names.length} Fahrer(n). Strafe gilt ab Leg ${r.penalty_from_round}, davor nur Warnung.`);
   } catch (e) { setText('cs-e-time-status', `❌ ${e.message}`); }
+}
+
+// Manuelle Strafen (z. B. Cutting): Sekunden ohne CR-Teilung oder Maximalzeit einer Stage. Der Grund erscheint öffentlich.
+let _csPen = { events: [] };
+async function csTimePen() {
+  const box = $('cs-e-time-pen'); if (!box) return;
+  setText('cs-e-time-status', '⏳ Lade…');
+  try {
+    const r = await adminFetch(`/time/penalties?championship_id=${encodeURIComponent(_csCurrentChampId)}`, null, 'GET');
+    _csPen = r;
+    const evOpts = r.events.map(e => `<option value="${escapeHtml(e.id)}">Leg ${e.round ?? '?'} · ${escapeHtml(e.name || '')}</option>`).join('');
+    const rows = r.items.map(p => `<tr><td>${escapeHtml(p.driver)}</td>
+      <td style="color:#aaa;">Leg ${p.round ?? '?'}${p.stage_no != null ? ' · ' + escapeHtml(p.route || ('Stage ' + p.stage_no)) : ' · whole event'}</td>
+      <td style="color:#e0a030;font-weight:bold;">${p.is_max ? 'MAX TIME' : '+' + p.seconds + ' s'}</td>
+      <td style="color:#bbb;">${escapeHtml(p.reason || '')}</td>
+      <td><button type="button" class="btn-gray" style="padding:2px 8px;" onclick="csTimePenDel('${escapeHtml(p.id)}')">LÖSCHEN</button></td></tr>`).join('');
+    box.innerHTML = `<div style="border:1px solid #2a2a2a; padding:8px; margin-top:6px;">
+      <div style="font-size:11px;color:#bbb;margin-bottom:6px;">MANUELLE STRAFE — der Grund wird öffentlich in den Ergebnissen angezeigt (kurz, sachlich, Englisch).</div>
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <select id="pen-ev" class="inp-std" onchange="csTimePenEv()">${evOpts}</select>
+        <select id="pen-st" class="inp-std"></select>
+        <input id="pen-drv" class="inp-std" list="pen-drv-list" placeholder="Fahrer (RaceNet-Name)" style="width:170px;">
+        <datalist id="pen-drv-list">${r.drivers.map(n => `<option value="${escapeHtml(n)}">`).join('')}</datalist>
+        <select id="pen-kind" class="inp-std" onchange="csTimePenKind()"><option value="sec">Sekunden</option><option value="max">Maximalzeit der Stage</option></select>
+        <input id="pen-sec" class="inp-std" type="number" min="1" max="3600" placeholder="Sek." style="width:70px;">
+        <input id="pen-reason" class="inp-std" maxlength="120" placeholder="Grund, z. B. Cutting" style="flex:1; min-width:160px;">
+        <button type="button" class="btn-gray" onclick="csTimePenAdd()">STRAFE EINTRAGEN</button>
+      </div></div>
+      ${rows ? `<table class="standings-table" style="margin-top:6px;"><thead><tr><th>FAHRER</th><th>WO</th><th>STRAFE</th><th>GRUND</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+             : '<div style="font-size:11px;color:#777;margin-top:6px;">Keine manuellen Strafen eingetragen.</div>'}`;
+    csTimePenEv(); csTimePenKind();
+    setText('cs-e-time-status', '');
+  } catch (e) { setText('cs-e-time-status', `❌ ${e.message}`); }
+}
+function csTimePenEv() {
+  const ev = _csPen.events.find(e => e.id === $('pen-ev')?.value);
+  const sel = $('pen-st'); if (!sel) return;
+  sel.innerHTML = '<option value="">— ganzes Event —</option>' +
+    (ev ? ev.stages.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.route || ('Stage ' + s.no))}</option>`).join('') : '');
+}
+function csTimePenKind() {
+  const max = $('pen-kind')?.value === 'max';
+  const sec = $('pen-sec'); if (sec) { sec.disabled = max; if (max) sec.value = ''; }
+}
+async function csTimePenAdd() {
+  const max = $('pen-kind').value === 'max';
+  const body = { championship_id: _csCurrentChampId, event_id: $('pen-ev').value, stage_id: $('pen-st').value || null,
+                 driver_name: $('pen-drv').value.trim(), is_max: max, seconds: max ? 0 : parseInt($('pen-sec').value, 10),
+                 reason: $('pen-reason').value.trim() };
+  if (!body.driver_name) { setText('cs-e-time-status', '⚠ Fahrer eintragen.'); return; }
+  if (max && !body.stage_id) { setText('cs-e-time-status', '⚠ Maximalzeit braucht eine Stage.'); return; }
+  if (!max && !(body.seconds >= 1 && body.seconds <= 3600)) { setText('cs-e-time-status', '⚠ Sekunden zwischen 1 und 3600 eintragen.'); return; }
+  if (!body.reason) { setText('cs-e-time-status', '⚠ Grund eintragen (wird öffentlich angezeigt).'); return; }
+  if (!confirm(`${body.driver_name}: ${max ? 'Maximalzeit' : '+' + body.seconds + ' s'} — „${body.reason}“\n\nDie Gesamtzeit wird neu berechnet und der Grund öffentlich angezeigt. Eintragen?`)) return;
+  setText('cs-e-time-status', '⏳ Speichere und berechne…');
+  try { await adminFetch('/time/penalties/add', body); await csTimePen(); setText('cs-e-time-status', '✓ Strafe eingetragen, Gesamtzeit neu berechnet.'); }
+  catch (e) { setText('cs-e-time-status', `❌ ${e.message}`); }
+}
+async function csTimePenDel(id) {
+  if (!confirm('Diese Strafe löschen? Die Gesamtzeit wird neu berechnet.')) return;
+  setText('cs-e-time-status', '⏳ Lösche und berechne…');
+  try { await adminFetch('/time/penalties/delete', { championship_id: _csCurrentChampId, id }); await csTimePen(); setText('cs-e-time-status', '✓ Gelöscht, Gesamtzeit neu berechnet.'); }
+  catch (e) { setText('cs-e-time-status', `❌ ${e.message}`); }
 }
 
 function csScoringHint() {

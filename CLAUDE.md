@@ -18,7 +18,7 @@ Teamed-Championship eintragen, Doppelstarter-Regel wählen, im Sync-Log auf "�
 Legs 2–5 je zwei Wochen. Jedes Leg öffnet/schließt Di 12:00 CET (Leg 1 5.–12.1., Leg 2 bis 26.1., Leg 3 bis 9.2., Leg 4
 bis 23.2., Leg 5 bis 9.3.). Rulebook, Itinerary, Karte und Reddit-Text sind final (Details im Abschnitt "Paris–Dakar:
 Stand 21.12.2026" unten). **Gebaut am 21.12. (noch nicht deployed):** Assist-Strafe (Automatik/TC, +10 % der Stage-Fahrzeit ab Leg 2) und
-Admin-Liste der Verstöße. **Offen, Code (wartet auf OK des Owners):** Admin-Strafenwerkzeug für manuelle Strafen.
+Admin-Liste der Verstöße. Ebenfalls gebaut am 21.12. (nicht deployed): Admin-Strafenwerkzeug für manuelle Strafen (`time_penalties.sql`).
 
 ## Stand 2026-11-28 (historisch)
 
@@ -930,11 +930,22 @@ leerem SQL-Tab) → Railway (`grf_sync.py`, `admin_api.py`, `scoring_modes.py`, 
   - `index.html`: Button "ASSIST-VERSTÖSSE" im Gesamtzeit-Panel der Championship (Admin), Tabelle je Fahrer; "Warnung" in
     Runde 1, "+N s" ab Runde 2. Nach dem Deploy "GESAMTZEIT NEU BERECHNEN" drücken, damit alte Stages die Maske bekommen
     (der Sync schreibt sie erst bei der nächsten Aktualisierung der Stage).
-- **Strafenwerkzeug (Idee, nicht gebaut, wartet auf OK):** Tabelle (z. B. `time_penalties`: championship_id, event_id,
-  optional stage_id, driver_name, Sekunden oder Maximalzeit, Grund, created_at; explizite Grants + RLS), Admin-Formular
-  mit Fahrer-Autocomplete, Strafe geht ohne CR-Teilung in die Event-Zeit, öffentliche Anzeige ("+30 s Cutting, Stage 3"),
-  Liste mit Löschen/Bearbeiten. Cutting bleibt manuell (Meldungen im Discord, Beleg per Replay/Video). Vorschlag für die
-  Skala im Rulebook (nicht bestätigt): leicht +10 s, deutlich +30 s, grob +60 s, Wiederholung/Absicht = Maximalzeit der Stage.
+- **Strafenwerkzeug (gebaut 21.12.2026, nicht deployed, nie gegen die echte DB gelaufen):**
+  - `time_penalties.sql`: Tabelle `time_penalties` (id, championship_id, event_id, stage_id optional, driver_name, seconds,
+    is_max, reason ≤ 120 Zeichen, created_at; IDs als TEXT ohne FK; RLS an, `anon` darf nur lesen, `service_role` alles) und
+    Spalte `event_results.penalty_ms` (Summe aller Strafen, nur Anzeige). Der Grund ist ÖFFENTLICH sichtbar.
+  - Rechnung (`time_mode.compute_event_runs(penalties=…)`): Sekunden ohne CR-Teilung auf die Event-Zeit (auf ein Event oder eine
+    Stage bezogen); "Maximalzeit" setzt die Zeit EINER Stage auf deren Maximalzeit (nie besser als der gewertete Lauf),
+    Finisher-Status und Autos bleiben. Die Strafe gilt für alle Läufe des Fahrers im Event (Doppelstarter). Ohne Lauf im
+    Event passiert nichts. `grf_sync._load_manual_penalties` liest die Tabelle (fehlt sie, gibt es keine Strafen, der Sync
+    läuft weiter), `event_results.penalty_ms` = manuell + Automatik/TC.
+  - Admin (`admin_api.py`): `GET /time/penalties`, `POST /time/penalties/add` (prüft Championship-Modus, Event/Stage-Zugehörigkeit,
+    Fahrer hat ein Ergebnis, Sekunden 1–3600, Grund Pflicht; rechnet danach die ganze Championship neu),
+    `POST /time/penalties/delete`. Bearbeiten = löschen und neu eintragen. Button "STRAFEN" im Gesamtzeit-Panel
+    (Event, Stage optional, Fahrer-Autocomplete, Sekunden oder Maximalzeit, Grund).
+  - Öffentlich: Spalte PENALTY (statt der leeren BASE-Spalte) in den Themed-Zeitergebnissen, Tooltip mit Grund und
+    Automatik/TC-Anteil; mobil im Tap-Detail. Rulebook-Skala (Vorschlag, unbestätigt): leicht +10 s, deutlich +30 s,
+    grob +60 s, Wiederholung/Absicht = Maximalzeit der Stage. Cutting bleibt manuell (Meldung im Discord, Beleg per Replay).
 - **Wetter:** pro Stage festgelegt (alle fünf Legs, im Itinerary), Schnee/Regen in Leg 1 und 2 vor Gravia/Parnassós, dann
   trocken; Leg 3 trocken; Leg 4 Sturm und Regen; Leg 5 wechselhaft. Technisch ohne Bedeutung im Code. Historisch teils nicht
   plausibel (Niger/Westafrika im Januar–März Trockenzeit), bewusst als Dramaturgie belassen.
@@ -949,6 +960,7 @@ leerem SQL-Tab) → Railway (`grf_sync.py`, `admin_api.py`, `scoring_modes.py`, 
   Teaser: Nachtbild (kalte Variante) möglich, Owner entscheidet.
 
 ### Versionierung
-- v1.9 ("Privateers & total time", 16.12.2026): Changelog-Eintrag öffentlich allgemein formuliert (kein Dakar-Bezug),
+- v1.9 ("Privateers & total time", 16.12.2026): am 21.12. ein Punkt ergänzt (Strafen/Fahrhilfen in Gesamtzeit-Championships), Version
+  und Datum blieben 1.9 / 16.12. Changelog-Eintrag öffentlich allgemein formuliert (kein Dakar-Bezug),
   knapp, nicht jedes Detail. Handbook ergänzt: allgemeine FAQ "Some championships have no points…", Teamed-FAQ
   "What is a yellow card?"; Privateers-FAQ stand schon.

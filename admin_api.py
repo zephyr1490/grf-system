@@ -2008,6 +2008,101 @@ def time_assists():
         return jsonify({"items": items, "penalty_from_round": gs.ASSIST_PENALTY_FROM_ROUND})
     except Exception as e:
         return jsonify({"error": f"{e} (assists.sql ausgefuehrt?)"}), 500
+
+
+# ── Manuelle Strafen (Gesamtzeit): Tabelle time_penalties (time_penalties.sql), oeffentlich angezeigt ─────────────
+def _time_recompute_champ(champ_id):
+    import grf_sync as gs
+    gs.sync_time_mode(gs.SupabaseClient(SUPABASE_URL, SUPABASE_SVC_KEY), only=champ_id, force=True)
+
+
+@app.route("/time/penalties", methods=["GET"])
+@auth
+def time_penalties_list():
+    """?championship_id= → Strafen + Auswahl fuer das Formular (Events mit Stages, Fahrernamen aus den Ergebnissen)."""
+    champ_id = request.args.get("championship_id", "")
+    if not valid_id(champ_id):
+        return jsonify({"error": "invalid championship_id"}), 400
+    try:
+        evs = sb_get_all("events", f"championship_id=eq.{champ_id}&select=id,location,name,round_number&order=round_number.asc")
+        sts = sb_get_all("stages", f"championship_id=eq.{champ_id}&select=id,event_id,stage_number,route_name,name&order=stage_number.asc")
+        pens = sb_get_all("time_penalties", f"championship_id=eq.{champ_id}&select=id,event_id,stage_id,driver_name,seconds,is_max,reason,created_at&order=created_at.asc")
+        names = sorted({r["driver_name"] for r in sb_get_all("event_results", f"championship_id=eq.{champ_id}&select=driver_name") if r.get("driver_name")},
+                       key=str.lower)
+        ev_by = {e["id"]: e for e in evs}
+        st_by = {s["id"]: s for s in sts}
+        return jsonify({
+            "events": [{"id": e["id"], "round": e.get("round_number"), "name": e.get("location") or e.get("name"),
+                        "stages": [{"id": s["id"], "no": s["stage_number"], "route": s.get("route_name") or s.get("name")}
+                                   for s in sts if s["event_id"] == e["id"]]} for e in evs],
+            "drivers": names,
+            "items": [{"id": p["id"], "driver": p["driver_name"], "seconds": p.get("seconds") or 0, "is_max": bool(p.get("is_max")),
+                       "reason": p.get("reason"), "round": (ev_by.get(p["event_id"]) or {}).get("round_number"),
+                       "event": (ev_by.get(p["event_id"]) or {}).get("location") or (ev_by.get(p["event_id"]) or {}).get("name"),
+                       "stage_no": (st_by.get(p.get("stage_id")) or {}).get("stage_number"),
+                       "route": (st_by.get(p.get("stage_id")) or {}).get("route_name") or (st_by.get(p.get("stage_id")) or {}).get("name"),
+                       "created_at": p.get("created_at")} for p in pens]})
+    except Exception as e:
+        return jsonify({"error": f"{e} (time_penalties.sql ausgefuehrt?)"}), 500
+
+
+@app.route("/time/penalties/add", methods=["POST"])
+@auth
+def time_penalties_add():
+    """Body: {championship_id, event_id, stage_id?, driver_name, seconds?, is_max?, reason}
+    Sekunden (1..3600) werden ohne CR-Teilung addiert; is_max setzt die Zeit der (Pflicht-)Stage auf deren Maximalzeit.
+    Rechnet danach die Gesamtzeit der Championship neu. Der Grund wird oeffentlich angezeigt."""
+    b = request.json or {}
+    champ_id, ev_id, stage_id = b.get("championship_id"), b.get("event_id"), b.get("stage_id") or None
+    driver = str(b.get("driver_name") or "").strip()
+    reason = str(b.get("reason") or "").strip()
+    is_max = bool(b.get("is_max"))
+    try:
+        seconds = 0 if is_max else int(b.get("seconds"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "seconds must be a number"}), 400
+    if not valid_id(champ_id) or not valid_id(ev_id) or (stage_id is not None and not valid_id(stage_id)):
+        return jsonify({"error": "invalid id"}), 400
+    if not driver or len(driver) > 60:
+        return jsonify({"error": "driver_name required"}), 400
+    if not reason or len(reason) > 120:
+        return jsonify({"error": "reason required (max 120 characters)"}), 400
+    if is_max and not stage_id:
+        return jsonify({"error": "Maximalzeit braucht eine Stage"}), 400
+    if not is_max and not (1 <= seconds <= 3600):
+        return jsonify({"error": "seconds must be between 1 and 3600"}), 400
+    try:
+        ch = sb_get("championships", f"id=eq.{champ_id}&select=scoring_mode")
+        if not ch or not (SCORING_MODES.get(ch[0].get("scoring_mode")) or {}).get("time_based"):
+            return jsonify({"error": "Championship nutzt nicht den Modus Gesamtzeit"}), 400
+        if not sb_get("events", f"id=eq.{ev_id}&championship_id=eq.{champ_id}&select=id"):
+            return jsonify({"error": "event not in this championship"}), 400
+        if stage_id and not sb_get("stages", f"id=eq.{urllib.parse.quote(stage_id, safe='')}&event_id=eq.{ev_id}&select=id"):
+            return jsonify({"error": "stage not in this event"}), 400
+        if not sb_get("event_results", f"event_id=eq.{ev_id}&driver_name=eq.{urllib.parse.quote(driver, safe='')}&select=id&limit=1"):
+            return jsonify({"error": f"{driver}: no result in this event (check the spelling)"}), 400
+        row = sb_post("time_penalties", {"championship_id": champ_id, "event_id": ev_id, "stage_id": stage_id,
+                                         "driver_name": driver, "seconds": seconds, "is_max": is_max, "reason": reason})
+        _time_recompute_champ(champ_id)
+        return jsonify({"ok": True, "id": (row[0] if isinstance(row, list) and row else {}).get("id")})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/time/penalties/delete", methods=["POST"])
+@auth
+def time_penalties_delete():
+    """Body: {championship_id, id} — loescht die Strafe und rechnet die Gesamtzeit neu."""
+    b = request.json or {}
+    champ_id, pid = b.get("championship_id"), b.get("id")
+    if not valid_id(champ_id) or not valid_id(pid):
+        return jsonify({"error": "invalid id"}), 400
+    try:
+        sb_delete("time_penalties", f"id=eq.{pid}&championship_id=eq.{champ_id}")
+        _time_recompute_champ(champ_id)
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 # <<< TOTAL-TIME END
 
 
