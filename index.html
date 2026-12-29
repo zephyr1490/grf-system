@@ -10031,6 +10031,8 @@ async function csCreateRacenet() {
 // ── STEP 2: EDIT PANEL — bestehende (oder frisch erstellte) Championship ──
 async function csLoadExistingChampionship(champId) {
   _csCurrentChampId = champId;
+  // CR-Set-Dropdown selbst befüllen (bisher nur beim Öffnen des CR-Rechners)
+  adminFetch('/cr/sets', null, 'GET').then(_crPopulateSetDropdowns).catch(() => {});
   $('cs-edit-panel').style.display = 'block';
   $('cs-new-manual').style.display  = 'none';
   $('cs-new-racenet').style.display = 'none';
@@ -10187,14 +10189,19 @@ async function csAssignCrSet() {
   }
 }
 
-// Klassen der Partner-Championships (Multiclass), damit die CR-Liste alle Klassen zeigt.
-async function _csPartnerClasses() {
-  const ids = csMcCollect().multiclass_partners || [];
-  if (!ids.length) return [];
+// Klassen für die Partner-Zeilen (Multiclass): Namensliste + gespeicherte Klasse je Championship.
+let _csClassNames = [], _csMcClassById = {};
+async function _csMcLoadClasses() {
+  try { _csClassNames = await adminFetch('/vehicles/classes', null, 'GET'); } catch (e) { _csClassNames = []; }
   try {
-    const rows = await sb('championships', `select=id,vehicle_class&id=in.(${ids.map(encodeURIComponent).join(',')})`);
-    return rows.map(r => String(r.vehicle_class || '').trim()).filter(Boolean);
-  } catch (e) { return []; }
+    const rows = await sb('championships', 'select=id,vehicle_class&vehicle_class=neq.&limit=1000&order=start_date.desc');
+    _csMcClassById = Object.fromEntries(rows.map(r => [r.id, r.vehicle_class]));
+  } catch (e) { _csMcClassById = {}; }
+}
+
+function _csPartnerClasses() {
+  if (!$('cs-e-mc-on')?.checked) return [];
+  return [...document.querySelectorAll('[data-mc-class]')].map(s => s.value).filter(Boolean);
 }
 
 function csCrReload() {
@@ -10206,7 +10213,7 @@ async function csLoadCrForClass(champId, className) {
   if (!list) return;
 
   // Multiclass: Klasse dieser Championship + Klassen aller Partner (ohne Duplikate)
-  const classNames = [...new Set([className, ...(await _csPartnerClasses())].filter(Boolean))];
+  const classNames = [...new Set([className, ..._csPartnerClasses()].filter(Boolean))];
   if (!classNames.length) {
     list.innerHTML = '<div style="color:#444;font-size:11px;padding:8px;">Klasse wählen, um Fahrzeuge zu laden.</div>';
     return;
@@ -10358,11 +10365,18 @@ function csMcAddRow(selectedId) {
   sel.innerHTML = '<option value="">— select club —</option>' +
     _csMcChoices.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('');
   if (selectedId) sel.value = selectedId;
-  sel.onchange = csCrReload;
+  // Klasse der Partner-Championship: wird mit "Speichern" beim Partner gespeichert
+  const cls = document.createElement('select');
+  cls.className = 'inp-std'; cls.dataset.mcClass = '1'; cls.style.flex = '0 0 38%';
+  cls.innerHTML = '<option value="">— Klasse —</option>' +
+    _csClassNames.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+  cls.value = _csMcClassById[selectedId] || '';
+  cls.onchange = csCrReload;
+  sel.onchange = () => { cls.value = _csMcClassById[sel.value] || ''; csCrReload(); };
   const rm = document.createElement('button');
   rm.type = 'button'; rm.className = "btn-gray"; rm.textContent = '✕';
   rm.onclick = () => { row.remove(); csCrReload(); };
-  row.append(sel, rm);
+  row.append(sel, cls, rm);
   list.appendChild(row);
 }
 
@@ -10898,6 +10912,7 @@ async function csMcLoad(c) {
   $('cs-e-mc-box').style.display = partners.length ? 'block' : 'none';
   if (partners.length) {
     await csMcLoadChoices(partners);
+    await _csMcLoadClasses();
     partners.forEach(id => csMcAddRow(id));
   }
 }
@@ -10907,6 +10922,7 @@ async function csMcToggle() {
   $('cs-e-mc-box').style.display = on ? 'block' : 'none';
   if (on && !$('cs-e-mc-list').children.length) {
     await csMcLoadChoices([]);
+    await _csMcLoadClasses();
     csMcAddRow('');
   }
   csCrReload();
@@ -10944,6 +10960,18 @@ async function csSaveAll() {
     });
     if (_csScoringLoaded) { _csScoringSaved = $('cs-e-scoring')?.value || ''; csScoringHint(); csTimePanelSync(); }
   } catch (e) { errors.push(`Championship: ${e.message}`); }
+
+  // 1b) Klasse je Partner-Championship
+  if ($('cs-e-mc-on')?.checked) {
+    for (const sel of document.querySelectorAll('[data-mc-partner]')) {
+      const cls = sel.parentElement.querySelector('[data-mc-class]')?.value;
+      if (!sel.value || !cls) continue;
+      try {
+        await adminFetch('/championship/alter', { championship_id: sel.value, fields: { vehicle_class: cls } });
+        _csMcClassById[sel.value] = cls;
+      } catch (e) { errors.push(`Partner-Klasse: ${e.message}`); }
+    }
+  }
 
   // 2) CR-Werte
   try {

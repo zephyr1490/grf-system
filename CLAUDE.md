@@ -31,6 +31,10 @@ Admin-Liste der Verstöße. Ebenfalls gebaut am 21.12. (nicht deployed): Admin-S
 - **CR-Liste bei Multiclass:** `csLoadCrForClass` zeigt die Fahrzeuge der eigenen Klasse UND der Klassen aller Partner
   (`championships.vehicle_class` der Partner, muss ein Schlüssel aus `/vehicles/classes` sein), getrennt nach Klasse;
   Speichern (`/cr/manual-save` ersetzt den ganzen Satz) enthält so beide Klassen.
+- **Nachbesserung 29.12. abends:** Die Partner-Klasse wird jetzt je Partner-Zeile im Setup gewählt (beim Speichern per
+  `/championship/alter` beim Partner abgelegt). Der Sync überschreibt ein vorhandenes `vehicle_class` nicht mehr
+  (vorher leerte jeder Lauf die Wahl). Das CR-Set-Dropdown wird beim Öffnen des Setups befüllt (vorher nur über den
+  CR-Rechner). **Offen:** Enddatum GrB-Championship stand trotz Deploy auf 9.2. — Sync-Log "📅 Championship dates" prüfen.
 
 ## Stand 2026-11-28 (historisch)
 

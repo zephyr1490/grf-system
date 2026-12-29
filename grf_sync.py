@@ -1462,14 +1462,19 @@ def sync_championship(db: SupabaseClient, client,
     log(f"  📋 {champ_name} ({champ_id})")
 
     if not test:
-        db.upsert("championships", {
-            "id":            champ_id,
-            "club_id":       club_id,
-            "name":          champ_name,
-            "start_date":    start,
-            "end_date":      end,
-            "vehicle_class": veh_class,
-        }, on_conflict="id")
+        row = {
+            "id":         champ_id,
+            "club_id":    club_id,
+            "name":       champ_name,
+            "start_date": start,
+            "end_date":   end,
+        }
+        # Die Klasse waehlt der Admin im Setup (RaceNet liefert keine passende) —
+        # ein vorhandener Wert darf vom Sync nicht ueberschrieben werden.
+        have = db.select("championships", f"id=eq.{champ_id}&select=vehicle_class")
+        if not (have and have[0].get("vehicle_class")):
+            row["vehicle_class"] = veh_class
+        db.upsert("championships", row, on_conflict="id")
 
     # Nach dem Upsert: die Zeile existiert, ein Club-Standard kann dort festgeschrieben werden.
     if _register_custom_scoring(db, club_id, champ_id, start, test=test):
