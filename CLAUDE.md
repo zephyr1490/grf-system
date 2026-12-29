@@ -980,3 +980,5 @@ leerem SQL-Tab) → Railway (`grf_sync.py`, `admin_api.py`, `scoring_modes.py`, 
   und Datum blieben 1.9 / 16.12. Changelog-Eintrag öffentlich allgemein formuliert (kein Dakar-Bezug),
   knapp, nicht jedes Detail. Handbook ergänzt: allgemeine FAQ "Some championships have no points…", Teamed-FAQ
   "What is a yellow card?"; Privateers-FAQ stand schon.
+
+- Ruleset-Tab (Themed): solange die aktuelle Championship am 5.1.2027 startet (Paris–Dakar), zeigt er ihr Rulebook (`themed-rules-dakar`) statt des Standardtexts (`themedRulesSwitch`). PDF: `GRF_Paris_Dakar_Rulebook.pdf` im Repo-Root. Änderungen am Rulebook an beiden Stellen nachziehen.
