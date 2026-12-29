@@ -2626,10 +2626,7 @@ textarea.inp-std { resize:vertical; }
             <div style="display:flex; flex-direction:column; gap:12px;">
               <label class="inp-lbl">GLOBALE BONI / REGELN <span style="color:#555;font-weight:normal;">— championship-weit</span></label>
               <div style="display:flex; flex-direction:column; gap:5px;">
-                <div style="background:#1a2a1a; border:1px solid #1a3a1a; padding:9px 12px; display:flex; align-items:center; gap:10px;">
-                  <span style="color:var(--green);">✓</span><span style="flex:1;font-size:13px;color:var(--gray-light);">Loyalty Bonus</span>
-                  <span class="ch-badge ch-auto">AUTO</span><span style="font-size:10px;color:#555;">+50 pts · always</span>
-                </div>
+                <div class="rule-row" id="cs-rule-loyalty-row"><input type="checkbox" id="cs-rule-loyalty" checked><span class="rule-name">Loyalty Bonus</span><span class="ch-badge ch-auto">AUTO</span><span class="rule-unit" id="cs-rule-loyalty-note" style="margin-left:6px;">+50 pts</span></div>
                 <div class="rule-row"><input type="checkbox" id="cs-rule-improvement"><span class="rule-name">Stage Improvement</span><span class="ch-badge ch-auto">AUTO</span><input type="number" value="10" id="cs-rule-improvement-pts" class="rule-pts"><span class="rule-unit">pts</span></div>
                 <div class="rule-row"><input type="checkbox" id="cs-rule-penalty"><span class="rule-name">Penalty Challenge</span><span class="ch-badge ch-auto">AUTO</span><input type="number" value="10" id="cs-rule-penalty-pts" class="rule-pts"><span class="rule-unit">pts</span></div>
                 <div class="rule-row"><input type="checkbox" id="cs-rule-survivor"><span class="rule-name">Survivor Bonus</span><span class="ch-badge ch-auto">AUTO</span><input type="number" value="5" id="cs-rule-survivor-pts" class="rule-pts"><span class="rule-unit">pts</span></div>
@@ -7212,6 +7209,21 @@ function stRenderView(p, evsAll, resultsAll, reload) {
     + `</select>`;
   el.querySelector('select').onchange = e => { _stUpTo[p] = e.target.value ? parseInt(e.target.value, 10) : null; reload(); };
 }
+// Loyalty Bonus ist je Championship abwaehlbar (championship_rules: rule_type 'loyalty_bonus', is_active=false).
+// Ohne Regel-Zeile (aeltere Championships) oder bei einem Ladefehler bleibt er AN, wie bisher.
+let _loyOnThemed = true, _loyOnTeamed = true;
+const _loyaltyCache = {};
+async function loyaltyEnabled(champId) {
+  if (!champId) return true;
+  if (champId in _loyaltyCache) return _loyaltyCache[champId];
+  let on = true;
+  try {
+    const rows = await sb('championship_rules', `championship_id=eq.${encodeURIComponent(champId)}&rule_type=eq.loyalty_bonus&select=is_active&limit=1`);
+    if (rows.length && rows[0].is_active === false) on = false;
+  } catch (e) { /* Standard: an */ }
+  return (_loyaltyCache[champId] = on);
+}
+
 function stTitleSuffix(p) { return _stUpTo[p] != null ? ` — AFTER RD.${_stUpTo[p]}` : ''; }
 
 async function loadStandings() {
@@ -7222,6 +7234,7 @@ async function loadStandings() {
     // Championship noch nicht geladen — kurz warten und nochmal
     await loadThemedResults();
   }
+  _loyOnThemed = await loyaltyEnabled(_themedChampId);
 
   const _fullW = document.querySelector('#tab-standings .full-wrap'), _slimW = $('standings-slim-wrap');
   let _tw = $('themed-time-standings');
@@ -7368,7 +7381,7 @@ async function loadStandings() {
       const roundHdrs = evs.map(ev =>
         `<th title="${escapeHtml(ev.name || ev.location || '')}" style="font-size:11px;">R${ev.round_number || '?'}</th>`
       ).join('');
-      theadRow.innerHTML = `<th>#</th><th>DRIVER</th><th>CAR</th>${roundHdrs}<th>TOTAL</th><th>LOYALTY</th>`;
+      theadRow.innerHTML = `<th>#</th><th>DRIVER</th><th>CAR</th>${roundHdrs}<th>TOTAL</th>${_loyOnThemed ? '<th>LOYALTY</th>' : ''}`;
     }
 
     const tbody = $('standings-tbody');
@@ -7395,7 +7408,7 @@ async function loadStandings() {
             <td style="font-size:12px;color:#aaa;" data-label="CAR">${escapeHtml(carStr)}</td>
             ${roundCells}
             <td class="ev" style="color:var(--green);font-weight:bold;" data-label="TOTAL">${fmtPts(d.total)}</td>
-            <td class="ev" data-label="LOYALTY">${loyal}</td>
+            ${_loyOnThemed ? `<td class="ev" data-label="LOYALTY">${loyal}</td>` : ''}
           </tr>`;
       }).join('');
     }
@@ -7403,7 +7416,7 @@ async function loadStandings() {
     // Schlanke Mobile-Tabelle: #, DRIVER, VEHICLE, TOTAL, LOYALTY fix sichtbar,
     // Runden-Aufschlüsselung (R1..Rn) im Tap-Detail darunter.
     const slimTheadRow = $('standings-slim-thead-row');
-    if (slimTheadRow) slimTheadRow.innerHTML = `<th>#</th><th>DRIVER</th><th>VEHICLE</th><th>TOTAL</th><th>LOYALTY</th>`;
+    if (slimTheadRow) slimTheadRow.innerHTML = `<th>#</th><th>DRIVER</th><th>VEHICLE</th><th>TOTAL</th>${_loyOnThemed ? '<th>LOYALTY</th>' : ''}`;
 
     const slimTbody = $('standings-slim-tbody');
     if (slimTbody) {
@@ -7425,7 +7438,7 @@ async function loadStandings() {
             <td>${escapeHtml(d.name)}</td>
             <td style="font-size:12px;color:#aaa;max-width:70px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(carStr)}</td>
             <td class="ev" style="color:var(--green);font-weight:bold;">${fmtPts(d.total)}</td>
-            <td class="ev">${loyal}</td>
+            ${_loyOnThemed ? `<td class="ev">${loyal}</td>` : ''}
           </tr>
           <tr class="slim-detail-row" id="${rowId}">
             <td colspan="5"><div class="slim-detail-inner">${roundBadges}</div></td>
@@ -7719,7 +7732,7 @@ async function loadChallenges() {
     const items = [];
 
     // Loyalty: permanent, immer aktiv, +50 fest (siehe loadStandings())
-    items.push({ ...CHALLENGE_INFO.loyalty, points: 50, active: true, name: CHALLENGE_INFO.loyalty.name });
+    items.push({ ...CHALLENGE_INFO.loyalty, points: 50, active: byType.loyalty_bonus ? !!byType.loyalty_bonus.is_active : true, name: CHALLENGE_INFO.loyalty.name });
 
     ['stage_improvement', 'penalty_challenge', 'survivor_bonus', 'livery_challenge'].forEach(type => {
       const rule = byType[type];
@@ -8183,7 +8196,7 @@ function _privStandingsHtml(rows, evs, bestOf) {
     const n = bestOf ? Math.min(bestOf, sorted.length) : sorted.length;
     x.base = sorted.slice(0, n).reduce((t, e) => t + e[1], 0);
     x.dropped = new Set(sorted.slice(n).map(e => e[0]));
-    x.loyal = x.veh.size === 1;
+    x.loyal = _loyOnTeamed && x.veh.size === 1;
     x.total = x.base + (x.loyal ? 50 : 0);
   });
   list.sort((a, b) => b.total - a.total);
@@ -8194,8 +8207,8 @@ function _privStandingsHtml(rows, evs, bestOf) {
       ${cols.map(e => { const v = x.pts[e.id]; return v == null ? '<td style="font-size:12px;color:#555;">—</td>'
         : `<td style="font-size:12px;${x.dropped.has(e.id) ? 'color:#555;text-decoration:line-through;' : 'color:#ccc;'}">${fmtPts(v)}</td>`; }).join('')}
       <td class="ev" style="color:var(--green);font-weight:bold;">${fmtPts(x.total)}</td>
-      <td class="ev">${x.loyal ? '<span style="color:var(--green);">✓ +50</span>' : '—'}</td></tr>`).join('');
-  return `<div style="overflow-x:auto;"><table class="standings-table"><thead><tr><th>#</th><th>DRIVER</th><th>CAR</th>${head}<th>TOTAL</th><th>LOYALTY</th></tr></thead><tbody>${body}</tbody></table></div>`
+      ${_loyOnTeamed ? `<td class="ev">${x.loyal ? '<span style="color:var(--green);">✓ +50</span>' : '—'}</td>` : ''}</tr>`).join('');
+  return `<div style="overflow-x:auto;"><table class="standings-table"><thead><tr><th>#</th><th>DRIVER</th><th>CAR</th>${head}<th>TOTAL</th>${_loyOnTeamed ? '<th>LOYALTY</th>' : ''}</tr></thead><tbody>${body}</tbody></table></div>`
     + (bestOf ? `<div style="font-size:11px;color:#777;padding:6px 2px;">Best ${bestOf} results count; dropped rounds are struck through.</div>` : '');
 }
 
@@ -8220,6 +8233,8 @@ async function loadTeamedStandings() {
   if (!_teamedChampId) {
     await loadTeamedResults();
   }
+
+  _loyOnTeamed = await loyaltyEnabled(_teamedChampId);
 
   try {
     const evsAll = _teamedEvents.length
@@ -8327,7 +8342,7 @@ async function loadTeamedStandings() {
     // Loyalty (Teamed): Bonus-Topf = 50 x Wunsch-Teamgroesse (Standard 3 -> 150). Jedes Mitglied, das die
     // ganze Saison bei EINEM Auto bleibt, bringt dem Team seinen Anteil (Topf / Mitgliederzahl). Dadurch
     // hat kein Team durch mehr Mitglieder einen Vorteil. Keine Absprache noetig, kein Alles-oder-nichts.
-    const loyaltyPool = 50 * _teamedSizePref();
+    const loyaltyPool = _loyOnTeamed ? 50 * _teamedSizePref() : 0;
     Object.values(teamMap).forEach(t => {
       if (t.isUnassigned || !t.members.length) return;
       t.loyalBonus = Math.round(loyaltyPool * t.loyalN / t.members.length);
@@ -8347,7 +8362,7 @@ async function loadTeamedStandings() {
       const roundHdrs = evs.map(ev =>
         `<th title="${escapeHtml(ev.name || ev.location || '')}" style="font-size:11px;">R${ev.round_number || '?'}</th>`
       ).join('');
-      theadRow.innerHTML = `<th>#</th><th>TEAM</th><th>MEMBERS</th>${roundHdrs}<th>TOTAL</th><th>LOYALTY</th>`;
+      theadRow.innerHTML = `<th>#</th><th>TEAM</th><th>MEMBERS</th>${roundHdrs}<th>TOTAL</th>${_loyOnTeamed ? '<th>LOYALTY</th>' : ''}`;
     }
 
     const tbody = $('teamed-standings-tbody');
@@ -8372,13 +8387,13 @@ async function loadTeamedStandings() {
             <td style="font-size:11px;color:#aaa;" data-label="MEMBERS">${escapeHtml(membersStr)}</td>
             ${roundCells}
             <td class="ev" style="color:var(--green);font-weight:bold;" data-label="TOTAL">${fmtPts(t.total)}</td>
-            <td class="ev" data-label="LOYALTY">${loyal}</td>
+            ${_loyOnTeamed ? `<td class="ev" data-label="LOYALTY">${loyal}</td>` : ''}
           </tr>`;
       }).join('');
     }
 
     const slimTheadRow = $('teamed-standings-slim-thead-row');
-    if (slimTheadRow) slimTheadRow.innerHTML = `<th>#</th><th>TEAM</th><th>TOTAL</th><th>LOYALTY</th>`;
+    if (slimTheadRow) slimTheadRow.innerHTML = `<th>#</th><th>TEAM</th><th>TOTAL</th>${_loyOnTeamed ? '<th>LOYALTY</th>' : ''}`;
 
     const slimTbody = $('teamed-standings-slim-tbody');
     if (slimTbody) {
@@ -8399,7 +8414,7 @@ async function loadTeamedStandings() {
             <td class="${t.isUnassigned ? '' : rankClass(i)}">${t.isUnassigned ? '—' : String(i + 1).padStart(2, '0')}</td>
             <td style="${t.isUnassigned ? '' : `border-left:3px solid ${t.color};padding-left:8px;`}">${escapeHtml(t.name)}</td>
             <td class="ev" style="color:var(--green);font-weight:bold;">${fmtPts(t.total)}</td>
-            <td class="ev">${loyal}</td>
+            ${_loyOnTeamed ? `<td class="ev">${loyal}</td>` : ''}
           </tr>
           <tr class="slim-detail-row" id="${rowId}">
             <td colspan="4">
@@ -8501,7 +8516,7 @@ async function loadTeamedChallenges() {
     const items = [];
 
     const _lp = 50 * _teamedSizePref();
-    items.push({ ...CHALLENGE_INFO.loyalty, name: 'Loyalty Bonus (team)', points: _lp, active: true,
+    items.push({ ...CHALLENGE_INFO.loyalty, name: 'Loyalty Bonus (team)', points: _lp, active: byType.loyalty_bonus ? !!byType.loyalty_bonus.is_active : true,
       desc: `Every team member who drives the same car all season earns the team a share of ${_lp} points (the share is ${_lp} divided by the number of team members). Nobody has to agree on a car — everybody decides for themselves. Checked automatically at season end.` });
 
     ['stage_improvement', 'penalty_challenge', 'survivor_bonus', 'livery_challenge'].forEach(type => {
@@ -10084,6 +10099,13 @@ function _csApplyRules(rules) {
   ['improvement','penalty','survivor','livery','custom'].forEach(id => {
     const cb = $(`cs-rule-${id}`); if (cb) cb.checked = false;
   });
+  // Loyalty ist vorausgewaehlt, ausser die Championship hat sie ausdruecklich abgewaehlt
+  const loyCb = $('cs-rule-loyalty');
+  if (loyCb) {
+    loyCb.disabled = false;
+    const loy = rules.find(r => r.rule_type === 'loyalty_bonus');
+    loyCb.checked = loy ? !!loy.is_active : true;
+  }
   rules.forEach(r => {
     const id = map[r.rule_type];
     if (!id) return;
@@ -10093,6 +10115,22 @@ function _csApplyRules(rules) {
     if (pts && r.points != null) pts.value = r.points;
     if (id === 'custom' && r.description) $('cs-rule-custom-name').value = r.description;
   });
+  csLoyaltySync();
+}
+
+// Zeit-Wertung (Gesamtzeit): Loyalty gibt es dort nicht -> abgewaehlt + gesperrt. Sonst frei waehlbar.
+function csLoyaltySync() {
+  const cb = $('cs-rule-loyalty'); if (!cb) return;
+  const note = $('cs-rule-loyalty-note');
+  const timeBased = !!SCORING_MODES[$('cs-e-scoring')?.value || '']?.timeBased;
+  if (timeBased) {
+    cb.checked = false; cb.disabled = true;
+    if (note) note.textContent = 'not used in total time';
+  } else {
+    if (cb.disabled) cb.checked = true;
+    cb.disabled = false;
+    if (note) note.textContent = '+50 pts';
+  }
 }
 
 function _csCollectRules() {
@@ -10104,6 +10142,9 @@ function _csCollectRules() {
     { id: 'livery',      type: 'livery_challenge',    ptsId: 'cs-rule-livery-pts' },
     { id: 'custom',      type: 'custom',              ptsId: 'cs-rule-custom-pts' },
   ];
+  // Loyalty immer mitschreiben (auch abgewaehlt), damit "abgewaehlt" von "nie gesetzt" unterscheidbar ist
+  const loyCb = $('cs-rule-loyalty');
+  if (loyCb) rules.push({ rule_type: 'loyalty_bonus', is_active: !!loyCb.checked, points: 50, description: null });
   map.forEach(r => {
     const cb = $(`cs-rule-${r.id}`);
     if (!cb?.checked) return;
@@ -10146,20 +10187,44 @@ async function csAssignCrSet() {
   }
 }
 
+// Klassen der Partner-Championships (Multiclass), damit die CR-Liste alle Klassen zeigt.
+async function _csPartnerClasses() {
+  const ids = csMcCollect().multiclass_partners || [];
+  if (!ids.length) return [];
+  try {
+    const rows = await sb('championships', `select=id,vehicle_class&id=in.(${ids.map(encodeURIComponent).join(',')})`);
+    return rows.map(r => String(r.vehicle_class || '').trim()).filter(Boolean);
+  } catch (e) { return []; }
+}
+
+function csCrReload() {
+  if (_csCurrentChampId) csLoadCrForClass(_csCurrentChampId, csGetSelectedClass());
+}
+
 async function csLoadCrForClass(champId, className) {
   const list = $('cs-e-cr-list');
   if (!list) return;
-  if (!className) {
+
+  // Multiclass: Klasse dieser Championship + Klassen aller Partner (ohne Duplikate)
+  const classNames = [...new Set([className, ...(await _csPartnerClasses())].filter(Boolean))];
+  if (!classNames.length) {
     list.innerHTML = '<div style="color:#444;font-size:11px;padding:8px;">Klasse wählen, um Fahrzeuge zu laden.</div>';
     return;
   }
   list.innerHTML = '<div style="color:#555;font-size:11px;padding:8px;">⏳ Loading…</div>';
 
-  let vehicles = [];
-  try {
-    vehicles = await adminFetch(`/vehicles/classes?class=${encodeURIComponent(className)}`, null, 'GET');
-  } catch (e) {
-    // "Other"-Klasse ohne feste Liste — Fahrer/CR-History als Fallback nutzen
+  const groups = [];   // [{cls, vehicles:[{name}]}]
+  const seen = new Set();
+  for (const cls of classNames) {
+    let vs = [];
+    try {
+      vs = await adminFetch(`/vehicles/classes?class=${encodeURIComponent(cls)}`, null, 'GET');
+    } catch (e) {
+      // "Other"-Klasse ohne feste Liste — Fahrer/CR-History als Fallback nutzen
+    }
+    vs = vs.filter(v => !seen.has(v.name));
+    vs.forEach(v => seen.add(v.name));
+    groups.push({ cls, vehicles: vs });
   }
 
   // Bestehende CR-Werte (aus car_ratings, falls schon welche existieren) laden
@@ -10168,25 +10233,28 @@ async function csLoadCrForClass(champId, className) {
     const res = await fetch(`${ADMIN_API_URL}/cr/vehicles?championship_id=${champId}`, { headers: { 'X-Admin-Password': _adminPassword } });
     if (res.ok) {
       (await res.json()).forEach(v => { existing[v.vehicle] = v.cr_value; });
-      // Fahrzeuge, die schon CR-Werte haben aber nicht in der statischen Liste
+      // Fahrzeuge, die schon CR-Werte haben aber nicht in einer Klassenliste
       // stehen (z.B. Klasse "Other"), trotzdem mit anzeigen
-      Object.keys(existing).forEach(v => {
-        if (!vehicles.some(x => x.name === v)) vehicles.push({ name: v });
-      });
+      const extra = Object.keys(existing).filter(v => !seen.has(v)).map(name => ({ name }));
+      if (extra.length) groups.push({ cls: groups.length > 1 || groups[0].vehicles.length ? 'Weitere (bereits mit CR)' : classNames[0], vehicles: extra });
     }
   } catch (e) { /* stage_results evtl. noch leer (upcoming Championship) — ok */ }
 
-  if (!vehicles.length) {
+  if (!groups.some(g => g.vehicles.length)) {
     list.innerHTML = '<div style="color:#444;font-size:11px;padding:8px;">Keine Fahrzeuge für diese Klasse bekannt.</div>';
     return;
   }
 
-  list.innerHTML = vehicles.map(v => `
+  const showHdr = groups.filter(g => g.vehicles.length).length > 1;
+  list.innerHTML = groups.filter(g => g.vehicles.length).map(g =>
+    (showHdr ? `<div style="font-family:'Oswald',sans-serif;font-size:11px;letter-spacing:1px;color:var(--red);padding:8px 0 4px;">${escapeHtml(g.cls)}</div>` : '') +
+    g.vehicles.map(v => `
     <div class="cs-vehicle-cr-row">
       <span style="flex:1;">${escapeHtml(v.name)}</span>
       <input type="number" step="0.01" min="0" placeholder="1.00" data-cr-vehicle="${escapeHtml(v.name)}"
              value="${existing[v.name] != null ? existing[v.name] : ''}">
-    </div>`).join('');
+    </div>`).join('')
+  ).join('');
 }
 
 // ── TEAMS — mit Fahrer-Suche statt Freitext ──────────────────────────────
@@ -10290,9 +10358,10 @@ function csMcAddRow(selectedId) {
   sel.innerHTML = '<option value="">— select club —</option>' +
     _csMcChoices.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('');
   if (selectedId) sel.value = selectedId;
+  sel.onchange = csCrReload;
   const rm = document.createElement('button');
   rm.type = 'button'; rm.className = "btn-gray"; rm.textContent = '✕';
-  rm.onclick = () => row.remove();
+  rm.onclick = () => { row.remove(); csCrReload(); };
   row.append(sel, rm);
   list.appendChild(row);
 }
@@ -10489,6 +10558,7 @@ function csScoringHint() {
     : (legacy ? ` Automatisch = bisherige Regel (${_csModeLabel(legacy.mode)} ab ${legacy.championshipId}).` : ' Automatisch = GRF-Standard.');
   if (v !== _csScoringSaved) txt += ' Nach dem Speichern bei vorhandenen Ergebnissen "PUNKTE NEU BERECHNEN" drücken.';
   setText('cs-e-scoring-hint', txt);
+  csLoyaltySync();
 }
 
 async function csScoringSetClubDefault() {
@@ -10839,6 +10909,7 @@ async function csMcToggle() {
     await csMcLoadChoices([]);
     csMcAddRow('');
   }
+  csCrReload();
 }
 
 function csMcCollect() {

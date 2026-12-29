@@ -445,6 +445,24 @@ def extract_dates(obj: dict) -> tuple[str | None, str | None]:
     )
 
 
+def derive_champ_dates(champ: dict) -> tuple[str | None, str | None]:
+    """Start/Ende einer Championship.
+    Mit Events: fruehestes Open- und spaetestes Close-Datum ALLER Events (die Reihenfolge der
+    Event-Liste spielt keine Rolle). Ein eigenes Datum der Championship in RaceNet kann vom
+    echten Ende abweichen und gilt deshalb nur, wenn die Events keine Daten liefern."""
+    events = champ.get("events", []) or champ.get("legs", []) or []
+    starts, ends = [], []
+    for ev in events:
+        s_, e_ = extract_dates(ev)
+        if s_:
+            starts.append(s_)
+        if e_:
+            ends.append(e_)
+    own_start, own_end = extract_dates(champ)
+    return (min(starts) if starts else own_start,
+            max(ends) if ends else own_end)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 #  SUPABASE CLIENT
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1435,15 +1453,9 @@ def sync_championship(db: SupabaseClient, client,
     settings   = champ.get("settings") or champ.get("championshipSettings") or {}
     champ_name = settings.get("name") or champ.get("name") or champ_id
     veh_class  = settings.get("vehicleClass") or ""
-    start, end = extract_dates(champ)
-
-    # If championship itself has no dates, derive from its events:
-    # start = absoluteOpenDate of first event, end = absoluteCloseDate of last event
+    # Start = fruehester Event-Open, Ende = spaetestes Event-Close (s. derive_champ_dates)
+    start, end = derive_champ_dates(champ)
     events = champ.get("events", [])
-    if not start and events:
-        start, _ = extract_dates(events[0])
-    if not end and events:
-        _, end = extract_dates(events[-1])
     if start:
         log(f"    📅 Championship dates: {start} → {end or '?'}")
 

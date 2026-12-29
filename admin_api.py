@@ -27,7 +27,7 @@ from vehicle_classes_data import VEHICLE_CLASSES
 # gepflegte Zuordnung, die RaceNet nicht kennt. settings.get("vehicleClass")
 # liefert dafür nichts Brauchbares (verifiziert: Feld existiert dort nicht
 # in nutzbarer Form). Klasse bleibt bewusst manuelle Admin-Auswahl.
-from grf_sync import extract_dates, parse_date
+from grf_sync import extract_dates, parse_date, derive_champ_dates
 from scoring_modes import SCORING_MODES, STANDARD as STANDARD_SCORING, valid_mode as valid_scoring_mode
 
 app = Flask(__name__)
@@ -1547,16 +1547,11 @@ def championship_racenet_list():
                 settings  = c.get("settings") or c.get("championshipSettings") or {}
                 veh_class = settings.get("vehicleClass") or ""
 
-                start, end = extract_dates(c)
                 events = c.get("events", []) or c.get("legs", [])
 
-                # Championship selbst hat oft keine eigenen Datumsfelder —
-                # dann aus erstem/letztem Event ableiten (gleiche Fallback-
-                # Logik wie im Sync).
-                if not start and events:
-                    start, _ = extract_dates(events[0])
-                if not end and events:
-                    _, end = extract_dates(events[-1])
+                # Start/Ende aus den Events (frühestes Open, spätestes Close) —
+                # gleiche Logik wie im Sync (derive_champ_dates).
+                start, end = derive_champ_dates(c)
 
                 # Locations je Event sammeln — RaceNet-Championships haben
                 # meist keinen brauchbaren Namen, Locations sind daher das

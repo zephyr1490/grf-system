@@ -20,6 +20,18 @@ bis 23.2., Leg 5 bis 9.3.). Rulebook, Itinerary, Karte und Reddit-Text sind fina
 Stand 21.12.2026" unten). **Gebaut am 21.12. (noch nicht deployed):** Assist-Strafe (Automatik/TC, +10 % der Stage-Fahrzeit ab Leg 2) und
 Admin-Liste der Verstöße. Ebenfalls gebaut am 21.12. (nicht deployed): Admin-Strafenwerkzeug für manuelle Strafen (`time_penalties.sql`).
 
+**Änderungen 29.12.2026 (mit Owner-Auftrag, nicht deployed, nur Syntax geprüft):**
+- **Championship-Daten:** `grf_sync.derive_champ_dates()` — Start = frühestes Event-Open, Ende = spätestes Event-Close
+  aller Events; das eigene Datum der RaceNet-Championship gilt nur ohne Event-Daten. Gilt für Sync UND Setup-Liste
+  (`/championship/racenet-list`). Anlass: Partnerclub zeigte das Ende genau einen Monat zu früh (= Close-Datum von Leg 3).
+- **Loyalty Bonus abwählbar:** Setup-Zeile ist jetzt eine Checkbox (vorausgewählt), gespeichert als `championship_rules`
+  mit `rule_type='loyalty_bonus'`, `is_active` true/false (immer mitgeschrieben). Ohne Zeile = an wie bisher. Bei einer
+  Zeit-Wertung im Dropdown wird sie abgewählt und gesperrt. Öffentlich: `loyaltyEnabled(champId)` (index.html) blendet
+  Spalte/Bonus in Themed, Teamed, Privateers und den Challenge-Karten aus.
+- **CR-Liste bei Multiclass:** `csLoadCrForClass` zeigt die Fahrzeuge der eigenen Klasse UND der Klassen aller Partner
+  (`championships.vehicle_class` der Partner, muss ein Schlüssel aus `/vehicles/classes` sein), getrennt nach Klasse;
+  Speichern (`/cr/manual-save` ersetzt den ganzen Satz) enthält so beide Klassen.
+
 ## Stand 2026-11-28 (historisch)
 
 Website **v1.8** (Changelog-Eintrag "GRF Teamed" vom 21.11.2026). Letzter bekannter Stand auf `origin/main`:
