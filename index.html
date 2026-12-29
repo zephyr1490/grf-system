@@ -5964,7 +5964,14 @@ async function openInterviewModal(eventId) {
   // erzwungen, ein Namensfeld ist daher unnötig. Name wird nach PIN-
   // Eingabe über /comments/whoami aufgelöst und angezeigt (s.
   // _interviewSubmitPin()), Fahrername ist bis dahin unbekannt.
-  _interview = { eventId, driverName: '', pin: '', stages, comments: {}, stepIndex: -1 };
+  // Liaison-Hinweis (Gesamtzeit-Wertung): eigene Abfrage, weil der Stage-Cache der Ergebnistabellen diese Spalten nicht hat
+  let liaisons = {};
+  try {
+    const rows = await sb('stages', `select=id,liaison_limit_ms&event_id=eq.${eventId}&is_liaison=is.true`);
+    rows.forEach(r => { liaisons[r.id] = r.liaison_limit_ms; });
+  } catch (err) { /* ohne Hinweis weiter */ }
+
+  _interview = { eventId, driverName: '', pin: '', stages, liaisons, comments: {}, stepIndex: -1 };
 
   // Bug-Fix: Overlay MUSS zuerst sichtbar gemacht werden — .focus() auf ein
   // Element innerhalb eines noch display:none-Elternelements ist in jedem
@@ -6083,10 +6090,17 @@ function _renderInterviewStep() {
   const stage = _interview.stages[_interview.stepIndex];
   const existingText = _interview.comments[stage.id] || '';
   const isLast = false; // danach folgt noch "Rally Summary"
+  let liaisonNote = '';
+  if (stage.id in _interview.liaisons) {
+    const limit = _interview.liaisons[stage.id];
+    liaisonNote = `<div style="border-left:3px solid var(--red-dark);padding:6px 10px;margin-bottom:8px;font-size:12px;color:var(--gray-light);">
+      <strong style="color:var(--white);">LIAISON STAGE</strong>: driving time does not count.${limit != null ? `<br>Time limit ${_csFmtLimit(limit)}` : ''}</div>`;
+  }
   content.innerHTML = `
     <div class="col-hdr" style="margin:-16px -16px 12px -16px;">🎙️ SS${stage.stage_number}${stage.name ? ' — ' + escapeHtml(stage.name) : ''}
       <span class="col-hdr-right" style="cursor:pointer;" onclick="closeInterviewModal()">✕</span>
     </div>
+    ${liaisonNote}
     <p style="font-size:12px;color:var(--gray-light);margin-bottom:8px;">Interview as <strong style="color:var(--white);">${escapeHtml(_interview.driverName)}</strong> — <span style="color:var(--red);cursor:pointer;text-decoration:underline;" onclick="_interviewStep(-${_interview.stepIndex + 1})">not you?</span></p>
     <p style="font-size:11px;color:#888;margin-bottom:6px;">Step ${_interview.stepIndex + 1} of ${_interview.stages.length + 1} — leave blank to skip this stage (clear the text to delete an existing comment).</p>
     <textarea id="interview-comment-input" rows="4" placeholder="How did that stage go?"
